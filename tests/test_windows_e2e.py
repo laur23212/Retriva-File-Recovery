@@ -4,6 +4,7 @@ Creates an NTFS virtual disk, deletes files the three common ways, then runs
 Retriva's real scan + recovery code on \\\\.\\R: and checks the recovered bytes.
 """
 import ctypes
+import faulthandler
 import hashlib
 import json
 import os
@@ -64,8 +65,16 @@ def sha(b):
 
 
 def main():
+    import time
+    faulthandler.dump_traceback_later(240, repeat=True)   # show where we are if slow
+    t0 = time.time()
+
+    def step(msg):
+        print(f"[{time.time() - t0:6.1f}s] {msg}", flush=True)
     print("admin:", devices.is_admin())
+    step("creating virtual NTFS disk")
     make_disk()
+    step("disk ready")
     desk = os.path.join(ROOT, "Users", "Ana", "Desktop")
     docs = os.path.join(ROOT, "Users", "Ana", "Documents", "Taxes")
     os.makedirs(desk)
@@ -94,13 +103,16 @@ def main():
     put(keep, b"still here")
     subprocess.run(["fsutil", "behavior", "query", "DisableDeleteNotify"])
 
+    step("files written")
     # 1) Shift+Delete
     os.remove(os.path.join(desk, "budget 2026.xlsx"))
     # 2) Delete to Recycle Bin, then empty the Recycle Bin
     rb_ok = send_to_recycle_bin(os.path.join(desk, "Holiday photo.jpg"))
     # 3) Delete a whole folder to the Recycle Bin
     rb_ok &= send_to_recycle_bin(docs)
-    print("recycle bin delete:", rb_ok, "empty:", empty_recycle_bin())
+    step(f"recycle bin delete: {rb_ok}")
+    print("empty:", empty_recycle_bin(), flush=True)
+    step("recycle bin emptied")
     subprocess.run(["cmd", "/c", f"dir /a /s {ROOT}$Recycle.Bin"], capture_output=False)
 
     print("\n--- retriva list ---")
@@ -116,9 +128,11 @@ def main():
                                       mount=ROOT, folder=desk, fs="NTFS")),
         ("Recycle Bin", ScanTarget(kind="trash", title="Recycle Bin", deep=False)),
     ):
+        step(f"scanning {kind}")
         s = ScanSession(target)
         sc = Scanner(s, on_found=lambda b: None, on_done=lambda x: None)
         sc.run()
+        step(f"scan of {kind} finished")
         print(f"\n--- {kind}: {len(s.found)} found, error={sc.error!r}")
         for f in s.found[:40]:
             print(f"   {f.origin:15} {f.quality:9} {f.size:>8}  {f.full_path}")
