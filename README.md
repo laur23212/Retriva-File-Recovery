@@ -92,12 +92,17 @@ Reading drives directly needs administrator rights: Windows asks automatically; 
 - **Archives & programs**: ZIP, RAR, 7-Zip, GZip, EXE/DLL
 
 ### Browse and choose
+- **File Explorer–style browsing**: open folders, go up, clickable path bar; tick a folder to select everything inside
 - Views by **location**, **file type** and **capture date** (EXIF date & camera model for photos)
 - **List** and **thumbnail** views, select all or whole folders with one tick
 - **Filters**: type, size, date, how the file was found, recoverability
 - **Smart search** that understands plain English (*“videos last month”*, *“pdf invoice 2023”*, *“photos larger than 5 MB”*), all processed locally
 - **Preview** images, play videos and audio, view text or hex before recovering
 - **Recoverability rating** (Excellent / Good / Poor) based on whether the data has been overwritten
+
+### SSDs and Windows restore points
+Modern SSDs erase deleted data within seconds (TRIM), so **no recovery tool** can rebuild those files from the drive itself. Retriva tells you honestly which files were erased, and it also searches **Windows restore points** ("Previous versions"), where intact copies of deleted files are often still kept.
+For the best chance on an SSD: scan **immediately**, and keep *System Protection* turned on in Windows.
 
 ### Built for real-world, damaged drives
 - **Read-only**: never writes to the drive being scanned
@@ -188,6 +193,8 @@ sudo python tests/test_engine.py    # Linux; needs dosfstools mtools ntfs-3g ffm
 ```
 
 The tests create real FAT32, NTFS and partitioned disk images, delete files from them, scan, recover, and check that every recovered file is **byte-for-byte identical** to the original.
+
+A second test runs on **real Windows** (GitHub Actions): it creates an NTFS disk, deletes files with Shift+Delete, through the Recycle Bin and as whole folders, makes a restore point, and checks that Retriva recovers every file byte-for-byte with its original name: [`tests/test_windows_e2e.py`](tests/test_windows_e2e.py).
 
 ## Roadmap
 

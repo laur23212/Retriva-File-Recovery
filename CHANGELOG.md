@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 – 2026-12-14
+
+- **Verified on real Windows**: a new automatic test deletes files on an NTFS disk (Shift+Delete, Recycle Bin + empty, whole folders, restore points) and checks that Retriva gets them back byte-for-byte
+- **Windows restore points**: deleted files that still exist in a restore point ("Previous versions") are found and copied back intact. On SSDs this is often the only way to get a file back
+- **SSD-erased files are labelled "Erased"** instead of being recovered as empty files, with a clear explanation (TRIM)
+- **New File Explorer–style results**: browse folders, double-click to open, Up button, clickable path bar, folder tick boxes (with partial state), folder previews
+- Much faster NTFS scanning (≈250,000 records/s) – large system drives are read in seconds
+- Windows raw disk reading rewritten on the Win32 API: full-volume access, 4 MB reads, fast handling of unreadable areas
+- Fix: files on one drive could be checked against another drive
+
 ## 0.1.2 – 2026-12-14
 
 - **Desktop / folder / drive scans now find files that went through the Recycle Bin.** Windows moves a deleted file into `$Recycle.Bin`; after the bin is emptied, its record lives there. Retriva now maps those records back to their original folder and name, so they show up where you deleted them from.
