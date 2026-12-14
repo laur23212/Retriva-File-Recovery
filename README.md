@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/laur23212/RestoreX-File-Recovery/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/laur23212/RestoreX-File-Recovery?label=download&style=for-the-badge&color=3D63F5"></a>
+  <a href="https://github.com/laur23212/Retriva-File-Recovery/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/laur23212/Retriva-File-Recovery?label=download&style=for-the-badge&color=3D63F5"></a>
   <img alt="Windows | Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-6683FF?style=for-the-badge">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-16A36A?style=for-the-badge">
 </p>
@@ -32,7 +32,7 @@
 | Windows (no install) | `Retriva-x.y.z-windows-x64-portable.zip` | Unzip, run `Retriva.exe` |
 | **Linux** (x86-64) | `Retriva-x.y.z-linux-x64.AppImage` | `chmod +x Retriva-*.AppImage` then `sudo ./Retriva-*.AppImage` |
 
-➡️ **[Get the latest release](https://github.com/laur23212/RestoreX-File-Recovery/releases/latest)**. Every release includes a `SHA256SUMS.txt` so you can verify your download.
+➡️ **[Get the latest release](https://github.com/laur23212/Retriva-File-Recovery/releases/latest)**. Every release includes a `SHA256SUMS.txt` so you can verify your download.
 
 > [!IMPORTANT]
 > **The golden rules of data recovery**
@@ -148,8 +148,8 @@ From source, use `python -m retriva …`. The packaged app accepts the same comm
 ## Run from source
 
 ```bash
-git clone https://github.com/laur23212/RestoreX-File-Recovery
-cd RestoreX-File-Recovery
+git clone https://github.com/laur23212/Retriva-File-Recovery
+cd Retriva-File-Recovery
 python -m pip install -r requirements.txt   # Python 3.10+
 sudo ./retriva.sh                           # Linux
 retriva.bat                                 # Windows, from an administrator prompt

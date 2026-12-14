@@ -19,7 +19,7 @@ from . import APP_ID
 # Change this to your GitHub "owner/repo" after creating the repository.
 # It is the only remote location Retriva ever contacts, and only when the user
 # has enabled update checks.
-GITHUB_REPO = "laur23212/RestoreX-File-Recovery"
+GITHUB_REPO = "laur23212/Retriva-File-Recovery"
 
 
 def _give_to_invoking_user(path: Path) -> None:
