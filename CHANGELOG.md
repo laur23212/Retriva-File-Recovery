@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 – 2026-12-14
+
+- **Recycle Bin: finds files you deleted *from* the Recycle Bin** (emptied bin or removed items), with their original names and folders, on every NTFS drive. Previously only files still inside the bin were listed.
+- Results now separate *Deleted from Recycle Bin* and *Still in Recycle Bin*
+- Shortcut to scan the whole drive for files removed with Shift+Delete
+- Warning when saving recovered Recycle Bin files back to the same drive
+- Settings and saved scans stay owned by your user when Retriva runs with sudo (Linux)
+
 ## 0.1.0 – 2026-12-14
 
 First release.

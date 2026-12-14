@@ -20,7 +20,9 @@ jobs:
       - name: Lint
         run: python -m pyflakes retriva
       - name: Engine tests (real FAT32 / NTFS images, carving, recovery)
-        run: sudo -E env PATH="$PATH" python tests/test_engine.py
+        run: |
+          sudo -E env PATH="$PATH" python tests/test_engine.py
+          sudo -E env PATH="$PATH" python tests/test_recycle_bin.py
       - name: UI smoke test
         run: |
           python tests/make_samples.py /tmp/s >/dev/null

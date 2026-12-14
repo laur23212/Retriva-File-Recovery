@@ -126,7 +126,8 @@ class HomePage(QWidget):
             lay.addWidget(section("Quick Access"))
             qw, ql = flow_box()
             cards = [
-                (TRASH_NAME, "Files you deleted recently", "delete-restore", self._trash),
+                (TRASH_NAME, ("Files deleted from it - even after emptying it" if IS_WIN
+                              else "Files in your Trash"), "delete-restore", self._trash),
                 ("Desktop", "Deleted files from your desktop", "monitor", self._desktop),
                 ("Select Folder", "Scan one folder for deleted files", "folder-search-outline",
                  self._folder),

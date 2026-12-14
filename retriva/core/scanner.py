@@ -178,7 +178,7 @@ class Scanner(threading.Thread):
         if not t.deep or t.kind in ("trash", "folder"):
             self.ctl.weights = {"trash": 0.1, "quick": 0.9}
         if t.kind == "trash":
-            self.ctl.weights = {"trash": 1.0}
+            self.ctl.weights = {"trash": 0.05, "quick": 0.95}
 
     def next_id(self):
         return next(self._ids)
@@ -217,6 +217,8 @@ class Scanner(threading.Thread):
         try:
             if not resumed:
                 self._phase_trash()
+                if t.kind == "trash":
+                    self._phase_emptied_bin()
                 if t.kind != "trash":
                     self._open()
                     self._phase_quick()
@@ -274,6 +276,35 @@ class Scanner(threading.Thread):
         for f in scan_trash(self.next_id, mounts, under):
             self.emit(f)
         self.flush()
+
+    def _phase_emptied_bin(self):
+        """Files deleted from the Recycle Bin: read the MFT of each NTFS drive."""
+        import sys
+        if sys.platform != "win32":
+            return
+        from . import devices
+        from .trash import emptied_recycle_bin
+        self._set_phase("quick")
+        vols = [v for v in devices.all_volumes(devices.list_devices())
+                if v.fs.upper() == "NTFS" and v.mount]
+        denied = False
+        for i, v in enumerate(vols):
+            letter = v.mount[:2].upper()
+            self.ctl.status = f"Searching emptied Recycle Bin on {letter}"
+            try:
+                for f in emptied_recycle_bin(v.raw_path, letter, self.ctl, self.next_id):
+                    self.emit(f)
+            except StopScan:
+                raise
+            except SourceError:
+                denied = True
+            except Exception as e:
+                self.ctl.status = f"{letter}: {e}"
+            self.flush()
+        if denied:
+            self.s.message = ("Administrator rights are needed to find files emptied from the "
+                              "Recycle Bin. Restart Retriva as administrator.")
+            self.error = self.s.message
 
     def _volumes(self):
         """Yield (SubSource, fs) for each volume in the source."""

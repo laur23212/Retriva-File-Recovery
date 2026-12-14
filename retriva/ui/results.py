@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
 from ..config import settings
 from ..core import devices
 from ..core.blockio import BlockSource
-from ..core.models import (CATEGORIES, ORIGIN_TRASH, Q_EXCELLENT, Q_GOOD, Q_POOR, FoundFile,
+from ..core.models import (CATEGORIES, ORIGIN_EMPTIED, ORIGIN_TRASH, Q_EXCELLENT, Q_GOOD, Q_POOR, FoundFile,
                            iter_file_data, read_head)
 from ..core.recovery import open_folder, recover_files
 from ..core.scanner import ScanSession, Scanner
@@ -31,14 +31,17 @@ TEXT_EXTS = {"txt", "csv", "md", "json", "xml", "html", "htm", "log", "ini", "cf
              "css", "rtf", "srt", "yaml", "yml", "sh", "bat", "ps1"}
 MEDIA_EXTS = {"mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "mp3", "wav", "m4a", "ogg",
               "opus", "flac", "aac", "3gp", "ts", "mts", "mpg", "flv", "wma"}
-ORIGIN_LABEL = {"trash": "Recycle Bin / Trash", "filesystem": "File system record",
+ORIGIN_LABEL = {"trash": "Still in the Recycle Bin / Trash",
+                ORIGIN_EMPTIED: "Deleted from the Recycle Bin", "filesystem": "File system record",
                 "carved": "Deep scan (no original name)", "lost-partition": "Lost partition"}
 QUALITY_COLOR = {Q_EXCELLENT: "ok", Q_GOOD: "accent", Q_POOR: "warn"}
 
 
 def tree_path(f: FoundFile) -> str:
+    if f.origin == ORIGIN_EMPTIED:
+        return "/Deleted from Recycle Bin" + ("/" + f.path.strip("/") if f.path.strip("/") else "")
     if f.origin == ORIGIN_TRASH:
-        return "/Recycle Bin" + ("/" + f.path.strip("/") if f.path.strip("/") else "")
+        return "/Still in Recycle Bin" + ("/" + f.path.strip("/") if f.path.strip("/") else "")
     return f.path.rstrip("/") or "/"
 
 
@@ -195,7 +198,8 @@ class ThumbJob(QRunnable):
 
     def run(self):
         try:
-            src = BlockSource(self.src_path) if self.f.extents and self.src_path else None
+            path = self.f.src or self.src_path
+            src = BlockSource(path) if self.f.extents and path else None
             try:
                 data = read_head(self.f, src, min(self.f.size, 40 << 20))
             finally:
@@ -387,7 +391,7 @@ class PreviewPanel(QFrame):
         path = os.path.join(d, f"{f.id}_{f.name}")
         if os.path.exists(path):
             return path
-        src = self.page.open_source()
+        src = self.page.open_source(f)
         try:
             with open(path, "wb") as fh:
                 for chunk in iter_file_data(f, src, limit=limit):
@@ -402,7 +406,7 @@ class PreviewPanel(QFrame):
         if not f:
             return
         if f.ext in IMAGE_EXTS:
-            data = read_head(f, self.page.open_source(), min(f.size, 64 << 20))
+            data = read_head(f, self.page.open_source(f), min(f.size, 64 << 20))
             img = QImage()
             if img.loadFromData(data):
                 self._set_pixmap(QPixmap.fromImage(img))
@@ -411,11 +415,11 @@ class PreviewPanel(QFrame):
             if self._play(f):
                 return
         if f.ext in TEXT_EXTS or f.ext in ("pdf",) and False:
-            data = read_head(f, self.page.open_source(), 256 * 1024)
+            data = read_head(f, self.page.open_source(f), 256 * 1024)
             self.text.setPlainText(data.decode("utf-8", "replace"))
             self.stack.setCurrentWidget(self.text)
             return
-        data = read_head(f, self.page.open_source(), 4096)
+        data = read_head(f, self.page.open_source(f), 4096)
         lines = []
         for i in range(0, len(data), 16):
             chunk = data[i:i + 16]
@@ -547,7 +551,7 @@ class ResultsPage(QWidget):
         self.session: ScanSession | None = None
         self.scanner: Scanner | None = None
         self.device = None
-        self._src = None
+        self._srcs = {}
         self.bridge = Bridge()
         self.bridge.found.connect(self._on_found)
         self.bridge.done.connect(self._on_done)
@@ -737,7 +741,7 @@ class ResultsPage(QWidget):
         self.sub_lbl = label("", "Faint")
         sub.addWidget(self.sub_lbl)
         self.btn_deep = button("Run a deep scan of the whole drive", "Link")
-        self.btn_deep.clicked.connect(lambda: self.deep_scan_requested.emit(self.session.target))
+        self.btn_deep.clicked.connect(self._deep_click)
         self.btn_deep.hide()
         sub.addWidget(self.btn_deep)
         sub.addStretch()
@@ -821,18 +825,22 @@ class ResultsPage(QWidget):
             if wait:
                 self.scanner.join(5)
 
-    def open_source(self):
-        if self._src is None and self.session and self.session.target.raw_path:
+    def open_source(self, f=None):
+        path = (f.src if f is not None and f.src else "") or (
+            self.session.target.raw_path if self.session else "")
+        if not path:
+            return None
+        if path not in self._srcs:
             try:
-                self._src = BlockSource(self.session.target.raw_path)
+                self._srcs[path] = BlockSource(path)
             except Exception:
-                self._src = None
-        return self._src
+                return None
+        return self._srcs[path]
 
     def _close_source(self):
-        if self._src:
-            self._src.close()
-            self._src = None
+        for s in self._srcs.values():
+            s.close()
+        self._srcs = {}
 
     # --------------------------------------------------------- callbacks
     def _on_found(self, files):
@@ -878,7 +886,14 @@ class ResultsPage(QWidget):
         if self.scanner and self.scanner.error:
             extra = self.scanner.error
         self.sub_lbl.setText(extra)
+        self.btn_deep.setText("Run a deep scan of the whole drive")
         self.btn_deep.setVisible(s.target.kind == "folder" and bool(s.target.raw_path))
+        if s.target.kind == "trash":
+            import sys as _sys
+            drive = "drive C:" if _sys.platform == "win32" else "a drive"
+            self.btn_deep.setText(f"Missing files? Files removed with Shift+Delete skip the "
+                                  f"Recycle Bin - scan {drive} for all deleted files")
+            self.btn_deep.show()
 
     def _tick(self):
         if not self.scanner:
@@ -921,6 +936,19 @@ class ResultsPage(QWidget):
                                      "available, and you can resume the scan later from Saved Scans.")
             if r == QMessageBox.Yes:
                 self.scanner.ctl.stop()
+
+    def _deep_click(self):
+        t = self.session.target
+        if t.kind == "trash":
+            import sys as _sys
+            if _sys.platform == "win32":
+                from ..core.scanner import ScanTarget
+                self.deep_scan_requested.emit(ScanTarget(kind="volume", title="Local Disk (C:)",
+                                                         raw_path="\\\\.\\C:", mount="C:\\", fs="NTFS"))
+            else:
+                self.back.emit()
+            return
+        self.deep_scan_requested.emit(t)
 
     def _go_back(self):
         if self.scanning():
@@ -1019,7 +1047,8 @@ class ResultsPage(QWidget):
             if key[0] == "type" and k.count("/") == 1:
                 item.setIcon(0, theme.cat_icon(name))
             elif key[0] == "path":
-                special = {"/Recycle Bin": "delete-restore", "/Lost Files (deep scan)": "magnify-scan",
+                special = {"/Still in Recycle Bin": "delete-outline",
+                           "/Deleted from Recycle Bin": "delete-restore", "/Lost Files (deep scan)": "magnify-scan",
                            "/$Lost Files": "folder-alert-outline"}
                 item.setIcon(0, theme.icon(special.get(k, "folder-outline"),
                                            theme.c("accent") if k in special else "#E2A00B"))
@@ -1252,6 +1281,10 @@ class ResultsPage(QWidget):
             same = devices.same_device(dest, devices.Device(id="", name="", raw_path="", mount=t.mount))
         if t.kind in ("disk",) and dev is not None:
             same = any(devices.same_device(dest, v) for v in dev.children)
+        for s in {f.src for f in files if f.src}:     # e.g. emptied Recycle Bin on C:
+            if s.startswith("\\\\.\\") and s.endswith(":") and \
+                    os.path.abspath(dest)[:2].upper() == s[-2:].upper():
+                same = True
         only_trash = all(f.origin == ORIGIN_TRASH for f in files)
         if same and not only_trash:
             r = QMessageBox.warning(

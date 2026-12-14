@@ -36,6 +36,7 @@ def category_for(name: str) -> str:
 # ---- how a found file is stored --------------------------------------------
 # origin values
 ORIGIN_TRASH = "trash"        # still in Recycle Bin / Trash, readable via the OS
+ORIGIN_EMPTIED = "recycle-emptied"   # deleted from the Recycle Bin (emptied / removed)
 ORIGIN_FS = "filesystem"      # deleted entry found in file system metadata
 ORIGIN_CARVED = "carved"      # found by signature (deep scan); no name/path
 ORIGIN_LOST_PART = "lost-partition"
@@ -64,6 +65,7 @@ class FoundFile:
     quality: str = Q_UNKNOWN
     is_deleted: bool = True
     note: str = ""
+    src: str = ""                   # raw device to read from, if not the scan target
 
     @property
     def ext(self) -> str:
@@ -86,7 +88,7 @@ class FoundFile:
     def to_json(self) -> dict:
         d = {k: getattr(self, k) for k in (
             "id", "name", "path", "size", "origin", "local_path", "mtime", "ctime",
-            "deleted_time", "captured", "camera", "quality", "is_deleted", "note")}
+            "deleted_time", "captured", "camera", "quality", "is_deleted", "note", "src")}
         d["extents"] = self.extents
         if self.resident is not None:
             d["resident"] = base64.b64encode(self.resident).decode()

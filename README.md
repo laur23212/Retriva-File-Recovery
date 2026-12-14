@@ -72,7 +72,8 @@ Reading drives directly needs administrator rights: Windows asks automatically; 
 ### Recover from anywhere
 - Internal drives, **USB sticks, SD/microSD cards, external disks**
 - **Whole disks**, including deleted or damaged partitions (lost NTFS partitions are found and rebuilt)
-- **Recycle Bin** (Windows) / **Trash** (Linux), **Desktop**, or **any single folder**
+- **Recycle Bin**: files **deleted from the Recycle Bin after you emptied it** come back with their original names and folders (NTFS), plus anything still inside it
+- **Trash** (Linux), **Desktop**, or **any single folder**
 - **Disk image files**: `.img`, `.dd`, `.raw`, `.bin`, `.iso`, `.vhd`, `.001`
 - Windows Explorer integration: right-click a folder → **Scan for deleted files with Retriva**
 

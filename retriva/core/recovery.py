@@ -44,10 +44,16 @@ def recover_files(files: list[FoundFile], raw_path: str | None, dest: str,
     """Copy each file's data to ``dest``. ``progress(done_bytes, total_bytes, name)``."""
     res = RecoveryResult()
     total = sum(f.size for f in files) or 1
-    src = None
+    sources: dict[str, BlockSource] = {}
+
+    def source_for(f):
+        path = f.src or raw_path
+        if not f.extents or not path:
+            return None
+        if path not in sources:
+            sources[path] = BlockSource(path)
+        return sources[path]
     try:
-        if raw_path and any(f.extents for f in files):
-            src = BlockSource(raw_path)
         done = 0
         for f in files:
             if cancelled and cancelled():
@@ -62,7 +68,7 @@ def recover_files(files: list[FoundFile], raw_path: str | None, dest: str,
                 out = unique_path(os.path.join(folder, safe_name(f.name)))
                 written = 0
                 with open(out, "wb") as fh:
-                    for chunk in iter_file_data(f, src):
+                    for chunk in iter_file_data(f, source_for(f)):
                         fh.write(chunk)
                         written += len(chunk)
                         done += len(chunk)
@@ -80,8 +86,8 @@ def recover_files(files: list[FoundFile], raw_path: str | None, dest: str,
             except Exception as e:
                 res.failed.append((f.full_path, str(e)))
     finally:
-        if src:
-            src.close()
+        for s in sources.values():
+            s.close()
     return res
 
 
