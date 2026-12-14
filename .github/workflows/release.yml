@@ -1,7 +1,12 @@
-# Push a tag like v0.2.0 to build Windows + Linux packages and publish a GitHub Release.
-# The release includes SHA256SUMS.txt, which the in-app updater uses to verify downloads.
+# Builds the Windows installer/portable zip and the Linux AppImage, then publishes a
+# GitHub Release with SHA256SUMS.txt (used by the in-app updater to verify downloads).
+#
+# Start it either way:
+#   * GitHub -> Actions -> Release -> "Run workflow" (version is read from retriva/__init__.py)
+#   * or push a tag like v0.2.0
 name: Release
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 
@@ -48,6 +53,10 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: echo "tag=v$(python3 -c 'import retriva; print(retriva.__version__)')" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -56,5 +65,8 @@ jobs:
         run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || steps.v.outputs.tag }}
+          name: Retriva File Recovery ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: out/*
           generate_release_notes: true
