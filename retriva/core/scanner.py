@@ -67,6 +67,8 @@ class ScanSession:
         with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as fh:
             json.dump(data, fh, separators=(",", ":"))
         os.replace(tmp, self.file)
+        from ..config import _give_to_invoking_user
+        _give_to_invoking_user(self.file)
 
     @classmethod
     def load(cls, path) -> "ScanSession":

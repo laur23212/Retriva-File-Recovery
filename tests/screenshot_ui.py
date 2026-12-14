@@ -8,8 +8,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("XDG_CONFIG_HOME", tempfile.mkdtemp())
-os.environ.setdefault("XDG_DATA_HOME", tempfile.mkdtemp())
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()   # never touch the real settings
+os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
 
 from retriva.config import settings  # noqa
 

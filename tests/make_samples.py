@@ -1,6 +1,5 @@
 """Generate a set of real sample files in many formats (used by the tests)."""
 import gzip
-import io
 import os
 import sqlite3
 import subprocess

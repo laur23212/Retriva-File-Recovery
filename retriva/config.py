@@ -22,6 +22,34 @@ from . import APP_ID
 GITHUB_REPO = "laur23212/RestoreX-File-Recovery"
 
 
+def _give_to_invoking_user(path: Path) -> None:
+    """When run with sudo/pkexec, keep files in the user's home owned by that user,
+    so later runs without root can still read and write them."""
+    if sys.platform == "win32" or os.geteuid() != 0:
+        return
+    uid = os.environ.get("SUDO_UID") or os.environ.get("PKEXEC_UID")
+    gid = os.environ.get("SUDO_GID")
+    if not uid or not uid.isdigit():
+        return
+    try:
+        import pwd
+        g = int(gid) if gid and gid.isdigit() else pwd.getpwuid(int(uid)).pw_gid
+        os.chown(path, int(uid), g)
+    except Exception:
+        pass
+
+
+def _mkdir(d: Path) -> Path:
+    if not d.exists():
+        for parent in reversed(d.parents):
+            if not parent.exists():
+                parent.mkdir(exist_ok=True)
+                _give_to_invoking_user(parent)
+        d.mkdir(exist_ok=True)
+        _give_to_invoking_user(d)
+    return d
+
+
 def config_dir() -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
@@ -38,9 +66,7 @@ def config_dir() -> Path:
             except Exception:
                 pass
             break
-    d = base / APP_ID
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return _mkdir(base / APP_ID)
 
 
 def data_dir() -> Path:
@@ -52,14 +78,11 @@ def data_dir() -> Path:
         xdg = os.environ.get("XDG_DATA_HOME")
         if xdg and not os.environ.get("SUDO_USER"):
             d = Path(xdg) / APP_ID
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return _mkdir(d)
 
 
 def sessions_dir() -> Path:
-    d = data_dir() / "sessions"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return _mkdir(data_dir() / "sessions")
 
 
 @dataclass
@@ -102,11 +125,16 @@ class Settings:
         return s
 
     def save(self) -> None:
+        """Write settings. Never raises: settings are a convenience, not critical."""
         with self._lock:
             data = {k: v for k, v in asdict(self).items() if not k.startswith("_")}
-            tmp = self.path().with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path())
+            try:
+                tmp = self.path().with_suffix(".tmp")
+                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                os.replace(tmp, self.path())
+                _give_to_invoking_user(self.path())
+            except OSError:
+                pass
 
 
 _settings: Settings | None = None
