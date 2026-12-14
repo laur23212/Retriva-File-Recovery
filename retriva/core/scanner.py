@@ -172,6 +172,7 @@ class Scanner(threading.Thread):
         self._last_save = time.time()
         self.lost_parts: list[tuple[int, str]] = []
         self.live_starts: set[int] = set()
+        self.erased = 0
         self.src = None
         self.error = ""
         t = session.target
@@ -292,7 +293,18 @@ class Scanner(threading.Thread):
             letter = v.mount[:2].upper()
             self.ctl.status = f"Searching emptied Recycle Bin on {letter}"
             try:
-                for f in emptied_recycle_bin(v.raw_path, letter, self.ctl, self.next_id):
+                from .blockio import BlockSource
+                found = emptied_recycle_bin(v.raw_path, letter, self.ctl, self.next_id)
+                prev_src = self.src
+                try:
+                    with BlockSource(v.raw_path) as self.src:
+                        before = len(self.s.found)
+                        self.s.found.extend(found)
+                        self._check_erased()
+                        del self.s.found[before:]
+                finally:
+                    self.src = prev_src
+                for f in found:
                     self.emit(f)
             except StopScan:
                 raise
@@ -394,7 +406,44 @@ class Scanner(threading.Thread):
         if not vols:
             self.ctl.status = "No readable file system found - running deep scan"
         self._read_photo_dates()
+        self._check_erased()
         self.flush()
+
+    def _check_erased(self, limit=40000):
+        """SSDs erase deleted data (TRIM) - often within seconds. A file whose
+        data now reads back as zeros cannot be recovered by any tool; mark it
+        instead of handing the user empty files."""
+        from .models import Q_ERASED
+        todo = [f for f in self.s.found if f.extents and f.is_deleted and f.origin != "trash"
+                and f.size >= 512 and f.quality != Q_ERASED][:limit]
+        if todo:
+            self.ctl.status = "Checking which deleted files still have their data"
+        erased = 0
+        for i, f in enumerate(todo):
+            if i % 200 == 0:
+                self.ctl.check()
+            try:
+                off, ln = f.extents[0]
+                if off < 0:
+                    continue
+                head = self.src.read(off, min(4096, ln, f.size))
+                if head.count(0) != len(head):
+                    continue
+                if f.size > 65536:        # files may legitimately start with zeros
+                    mid_ext = f.extents[len(f.extents) // 2]
+                    if mid_ext[0] >= 0:
+                        mid = self.src.read(mid_ext[0] + mid_ext[1] // 2 // 4096 * 4096, 4096)
+                        if mid.count(0) != len(mid):
+                            continue
+                f.quality = Q_ERASED
+                f.note = ("Data already erased by the drive (SSD TRIM) - "
+                          "cannot be recovered" + (f"; {f.note}" if f.note else ""))
+                erased += 1
+            except StopScan:
+                raise
+            except Exception:
+                continue
+        self.erased = erased
 
     def _read_photo_dates(self, limit=20000):
         """Read EXIF capture date/camera of photos found via the file system

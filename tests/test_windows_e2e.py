@@ -1,0 +1,150 @@
+"""End-to-end test on real Windows (run by GitHub Actions on windows-latest, as admin).
+
+Creates an NTFS virtual disk, deletes files the three common ways, then runs
+Retriva's real scan + recovery code on \\\\.\\R: and checks the recovered bytes.
+"""
+import ctypes
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from retriva.core import devices  # noqa: E402
+from retriva.core.recovery import recover_files  # noqa: E402
+from retriva.core.scanner import ScanSession, ScanTarget, Scanner  # noqa: E402
+
+L = "R"
+ROOT = f"{L}:\\"
+TMP = tempfile.mkdtemp()
+
+
+def diskpart(script):
+    p = os.path.join(TMP, "dp.txt")
+    open(p, "w").write(script)
+    r = subprocess.run(["diskpart", "/s", p], capture_output=True, text=True)
+    print(r.stdout[-600:])
+    return r.returncode == 0
+
+
+def make_disk():
+    vhd = os.path.join(TMP, "retriva-test.vhd")
+    ok = diskpart(f"""create vdisk file="{vhd}" maximum=256 type=fixed
+select vdisk file="{vhd}"
+attach vdisk
+create partition primary
+format fs=ntfs quick label=RTEST
+assign letter={L}
+""")
+    assert ok and os.path.isdir(ROOT), "could not create the test NTFS disk"
+    return vhd
+
+
+def send_to_recycle_bin(path):
+    """Delete like Explorer does (to the Recycle Bin)."""
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", ctypes.c_void_p), ("wFunc", ctypes.c_uint),
+                    ("pFrom", ctypes.c_wchar_p), ("pTo", ctypes.c_wchar_p),
+                    ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", ctypes.c_bool),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", ctypes.c_wchar_p)]
+    op = SHFILEOPSTRUCTW(None, 3, path + "\0", None, 0x0040 | 0x0010 | 0x0004 | 0x0400, False, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+
+
+def empty_recycle_bin():
+    return ctypes.windll.shell32.SHEmptyRecycleBinW(None, ROOT, 0x7)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def main():
+    print("admin:", devices.is_admin())
+    make_disk()
+    desk = os.path.join(ROOT, "Users", "Ana", "Desktop")
+    docs = os.path.join(ROOT, "Users", "Ana", "Documents", "Taxes")
+    os.makedirs(desk)
+    os.makedirs(docs)
+    from PIL import Image
+    data = {}
+
+    def put(path, b):
+        with open(path, "wb") as fh:
+            fh.write(b)
+        data[path] = b
+
+    im = Image.effect_mandelbrot((800, 600), (-2, -1.2, 1, 1.2), 80).convert("RGB")
+    import io
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    put(os.path.join(desk, "Holiday photo.jpg"), buf.getvalue())
+    put(os.path.join(desk, "budget 2026.xlsx"), os.urandom(70_000))
+    put(os.path.join(docs, "tax return.pdf"), b"%PDF-1.4\n" + os.urandom(120_000) + b"\n%%EOF\n")
+    zb = io.BytesIO()
+    with zipfile.ZipFile(zb, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", "x" * 50_000)
+    put(os.path.join(docs, "letter.docx"), zb.getvalue())
+    keep = os.path.join(ROOT, "keep.txt")
+    put(keep, b"still here")
+    subprocess.run(["fsutil", "behavior", "query", "DisableDeleteNotify"])
+
+    # 1) Shift+Delete
+    os.remove(os.path.join(desk, "budget 2026.xlsx"))
+    # 2) Delete to Recycle Bin, then empty the Recycle Bin
+    rb_ok = send_to_recycle_bin(os.path.join(desk, "Holiday photo.jpg"))
+    # 3) Delete a whole folder to the Recycle Bin
+    rb_ok &= send_to_recycle_bin(docs)
+    print("recycle bin delete:", rb_ok, "empty:", empty_recycle_bin())
+    subprocess.run(["cmd", "/c", f"dir /a /s {ROOT}$Recycle.Bin"], capture_output=False)
+
+    print("\n--- retriva list ---")
+    for d in devices.list_devices():
+        print(d.name, d.raw_path, d.size, [(v.name, v.fs, v.mount) for v in d.children])
+
+    expected = {k: v for k, v in data.items() if k != keep}
+    results = {}
+    for kind, target in (
+        ("drive R:", ScanTarget(kind="volume", title="R:", raw_path=f"\\\\.\\{L}:", mount=ROOT,
+                                fs="NTFS", deep=True)),
+        ("Desktop folder", ScanTarget(kind="folder", title="Desktop", raw_path=f"\\\\.\\{L}:",
+                                      mount=ROOT, folder=desk, fs="NTFS")),
+        ("Recycle Bin", ScanTarget(kind="trash", title="Recycle Bin", deep=False)),
+    ):
+        s = ScanSession(target)
+        sc = Scanner(s, on_found=lambda b: None, on_done=lambda x: None)
+        sc.run()
+        print(f"\n--- {kind}: {len(s.found)} found, error={sc.error!r}")
+        for f in s.found[:40]:
+            print(f"   {f.origin:15} {f.quality:9} {f.size:>8}  {f.full_path}")
+        out = os.path.join(TMP, "out-" + kind.split()[0])
+        r = recover_files([f for f in s.found if f.origin != "carved" or kind == "drive R:"],
+                          target.raw_path, out)
+        got = {}
+        for rt, _, fs in os.walk(out):
+            for fn in fs:
+                got[sha(open(os.path.join(rt, fn), "rb").read())] = os.path.join(rt, fn)
+        want = expected if kind != "Desktop folder" else {
+            k: v for k, v in expected.items() if k.startswith(desk)}
+        ok = [k for k, v in want.items() if sha(v) in got]
+        results[kind] = (len(ok), len(want), sc.error)
+        print(f"   recovered byte-identical: {len(ok)}/{len(want)}; failed writes: {r.failed[:3]}")
+        names = {f.name for f in s.found}
+        print("   original names found:", sorted(n for n in names if not n.startswith(("JPG_", "PDF_", "ZIP_", "DOCX_")))[:20])
+
+    diskpart(f'select vdisk file="{os.path.join(TMP, "retriva-test.vhd")}"\ndetach vdisk\n')
+    print("\nSUMMARY", json.dumps(results))
+    bad = [k for k, (a, b, e) in results.items() if a < b or e]
+    if bad:
+        print("FAILED:", bad)
+        sys.exit(1)
+    print("ALL WINDOWS CHECKS PASSED")
+
+
+if __name__ == "__main__":
+    main()

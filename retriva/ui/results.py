@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
 from ..config import settings
 from ..core import devices
 from ..core.blockio import BlockSource
-from ..core.models import (CATEGORIES, ORIGIN_EMPTIED, ORIGIN_TRASH, Q_EXCELLENT, Q_GOOD, Q_POOR, FoundFile,
+from ..core.models import (CATEGORIES, ORIGIN_EMPTIED, ORIGIN_TRASH, Q_ERASED, Q_EXCELLENT, Q_GOOD, Q_POOR, FoundFile,
                            iter_file_data, read_head)
 from ..core.recovery import open_folder, recover_files
 from ..core.scanner import ScanSession, Scanner
@@ -34,7 +34,7 @@ MEDIA_EXTS = {"mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "mp3", "wav", "m
 ORIGIN_LABEL = {"trash": "Still in the Recycle Bin / Trash",
                 ORIGIN_EMPTIED: "Deleted from the Recycle Bin", "filesystem": "File system record",
                 "carved": "Deep scan (no original name)", "lost-partition": "Lost partition"}
-QUALITY_COLOR = {Q_EXCELLENT: "ok", Q_GOOD: "accent", Q_POOR: "warn"}
+QUALITY_COLOR = {Q_EXCELLENT: "ok", Q_GOOD: "accent", Q_POOR: "warn", Q_ERASED: "bad"}
 
 
 def tree_path(f: FoundFile) -> str:
@@ -160,7 +160,7 @@ class FilesModel(QAbstractTableModel):
             return
         keys = {0: lambda f: f.name.lower(), 1: lambda f: f.size, 2: lambda f: f.ext,
                 3: lambda f: f.mtime or 0, 4: lambda f: tree_path(f).lower(),
-                5: lambda f: {Q_EXCELLENT: 0, Q_GOOD: 1}.get(f.quality, 2)}
+                5: lambda f: {Q_EXCELLENT: 0, Q_GOOD: 1, Q_ERASED: 4}.get(f.quality, 2)}
         self.view.sort(key=keys.get(col, keys[0]), reverse=(order == Qt.DescendingOrder))
 
     def set_checked(self, files, on: bool):
@@ -893,6 +893,10 @@ class ResultsPage(QWidget):
             extra += f" · {human_size(s.bad_bytes)} of unreadable sectors were skipped"
         if stopped and s.carve_pos:
             extra += " · You can resume this scan later from Saved Scans"
+        n_erased = sum(1 for f in self.model.all if f.quality == Q_ERASED)
+        if n_erased:
+            extra += (f" · {n_erased:,} deleted files were already erased by the SSD (TRIM) and "
+                      "can't be recovered")
         if self.scanner and self.scanner.error:
             extra = self.scanner.error
         self.sub_lbl.setText(extra)
@@ -1301,6 +1305,17 @@ class ResultsPage(QWidget):
             if s.startswith("\\\\.\\") and s.endswith(":") and \
                     os.path.abspath(dest)[:2].upper() == s[-2:].upper():
                 same = True
+        erased = [f for f in files if f.quality == Q_ERASED]
+        if erased:
+            r = QMessageBox.question(
+                self, "Erased files",
+                f"{len(erased):,} of the selected files were already erased by the drive "
+                "(SSD TRIM) - their contents are gone and would be recovered as empty files.\n\n"
+                "Skip them and recover the rest?", QMessageBox.Yes | QMessageBox.No)
+            if r == QMessageBox.Yes:
+                files = [f for f in files if f.quality != Q_ERASED]
+                if not files:
+                    return
         only_trash = all(f.origin == ORIGIN_TRASH for f in files)
         if same and not only_trash:
             r = QMessageBox.warning(

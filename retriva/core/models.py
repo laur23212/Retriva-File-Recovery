@@ -43,6 +43,7 @@ ORIGIN_LOST_PART = "lost-partition"
 
 # recoverability estimate
 Q_EXCELLENT, Q_GOOD, Q_POOR, Q_UNKNOWN = "Excellent", "Good", "Poor", "Unknown"
+Q_ERASED = "Erased"   # data area reads back as zeros (SSD TRIM / wiped): not recoverable
 
 
 @dataclass

@@ -21,30 +21,77 @@ class SourceError(Exception):
     pass
 
 
-def _win_device_size(fd: int) -> tuple[int, int]:
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
+class _WinDevice:
+    """Raw read-only access to a Windows disk or volume (\\\\.\\C:,
+    \\\\.\\PhysicalDrive0) through the Win32 API. Opened with full sharing so the
+    volume can stay mounted and in use while it is scanned."""
 
-    handle = msvcrt.get_osfhandle(fd)
-    k32 = ctypes.windll.kernel32
-    k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
-                                    wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                    ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-    IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C
-    IOCTL_DISK_GET_DRIVE_GEOMETRY = 0x00070000
-    length = ctypes.c_longlong(0)
-    ret = wintypes.DWORD(0)
-    size = 0
-    if k32.DeviceIoControl(handle, IOCTL_DISK_GET_LENGTH_INFO, None, 0,
-                           ctypes.byref(length), 8, ctypes.byref(ret), None):
-        size = length.value
-    geo = (ctypes.c_byte * 24)()
-    sector = 512
-    if k32.DeviceIoControl(handle, IOCTL_DISK_GET_DRIVE_GEOMETRY, None, 0,
-                           geo, 24, ctypes.byref(ret), None):
-        sector = int.from_bytes(bytes(geo)[20:24], "little") or 512
-    return size, sector
+    def __init__(self, path: str):
+        import ctypes
+        from ctypes import wintypes
+        self.ct, self.wt = ctypes, wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = wintypes.HANDLE
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                  wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                               ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        k.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong,
+                                       ctypes.POINTER(ctypes.c_longlong), wintypes.DWORD]
+        k.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+                                      wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                      ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.k = k
+        GENERIC_READ, SHARE_ALL, OPEN_EXISTING = 0x80000000, 0x7, 3
+        h = k.CreateFileW(path, GENERIC_READ, SHARE_ALL, None, OPEN_EXISTING, 0, None)
+        if h in (None, wintypes.HANDLE(-1).value) or h == -1:
+            err = ctypes.get_last_error()
+            if err == 5:
+                raise PermissionError(err, "Access denied", path)
+            raise OSError(None, ctypes.FormatError(err).strip(), path, err)
+        self.h = h
+        self.size, self.sector_size = self._geometry()
+
+    def _ioctl(self, code, out_size):
+        out = (self.ct.c_byte * out_size)()
+        ret = self.wt.DWORD(0)
+        if self.k.DeviceIoControl(self.h, code, None, 0, out, out_size, self.ct.byref(ret), None):
+            return bytes(out)[:ret.value]
+        return None
+
+    def _geometry(self):
+        size, sector = 0, 512
+        b = self._ioctl(0x0007405C, 8)                 # IOCTL_DISK_GET_LENGTH_INFO
+        if b and len(b) >= 8:
+            size = int.from_bytes(b[:8], "little")
+        g = self._ioctl(0x00070000, 24)                # IOCTL_DISK_GET_DRIVE_GEOMETRY
+        if g and len(g) >= 24:
+            sector = int.from_bytes(g[20:24], "little") or 512
+        if not size:                                  # e.g. some USB card readers
+            v = self._ioctl(0x00090064, 96)            # FSCTL_GET_NTFS_VOLUME_DATA
+            if v and len(v) >= 48:
+                size = int.from_bytes(v[16:24], "little") * int.from_bytes(v[40:44], "little")
+        return size, sector
+
+    def read(self, off: int, n: int) -> bytes:
+        newpos = self.ct.c_longlong(0)
+        if not self.k.SetFilePointerEx(self.h, off, self.ct.byref(newpos), 0):
+            err = self.ct.get_last_error()
+            raise OSError(None, "seek failed", None, err)
+        buf = self.ct.create_string_buffer(n)
+        got = self.wt.DWORD(0)
+        if not self.k.ReadFile(self.h, buf, n, self.ct.byref(got), None):
+            err = self.ct.get_last_error()
+            if err == 38:                              # ERROR_HANDLE_EOF
+                return b""
+            raise OSError(None, self.ct.FormatError(err).strip(), None, err)
+        return buf.raw[:got.value]
+
+    def close(self):
+        if self.h:
+            self.k.CloseHandle(self.h)
+            self.h = None
 
 
 class BlockSource:
@@ -63,9 +110,14 @@ class BlockSource:
     # -- opening -------------------------------------------------------------
     def _open(self):
         p = self.path
+        self._win = None
         try:
-            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-            self._fd = os.open(p, flags)
+            if IS_WIN and p.startswith("\\\\.\\"):
+                self._win = _WinDevice(p)
+                self._fd = -1
+            else:
+                flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                self._fd = os.open(p, flags)
         except PermissionError as e:
             raise SourceError(
                 "Permission denied. Raw disk access needs administrator rights "
@@ -74,9 +126,9 @@ class BlockSource:
             raise SourceError(f"Cannot open {p}: {e}") from e
 
         self.sector_size = 512
-        if IS_WIN and p.startswith("\\\\.\\"):
+        if self._win is not None:
             self.is_device = True
-            self.size, self.sector_size = _win_device_size(self._fd)
+            self.size, self.sector_size = self._win.size, self._win.sector_size
         else:
             try:
                 import stat
@@ -97,6 +149,10 @@ class BlockSource:
             raise SourceError(f"{p} reports a size of zero")
 
     def close(self):
+        if getattr(self, "_win", None) is not None:
+            self._win.close()
+            self._win = None
+            self._fd = None
         if self._fd is not None:
             try:
                 os.close(self._fd)
@@ -112,6 +168,9 @@ class BlockSource:
 
     # -- reading -------------------------------------------------------------
     def _raw(self, off: int, n: int) -> bytes:
+        if self._win is not None:
+            with self._lock:
+                return self._win.read(off, n)
         if not IS_WIN and hasattr(os, "pread"):
             return os.pread(self._fd, n, off)
         with self._lock:
