@@ -88,6 +88,8 @@ def main():
     def put(path, b):
         with open(path, "wb") as fh:
             fh.write(b)
+            fh.flush()
+            os.fsync(fh.fileno())      # real files are on disk long before they're deleted
         data[path] = b
 
     im = Image.effect_mandelbrot((800, 600), (-2, -1.2, 1, 1.2), 80).convert("RGB")
@@ -106,6 +108,7 @@ def main():
     put(keep, b"still here")
     subprocess.run(["fsutil", "behavior", "query", "DisableDeleteNotify"])
 
+    time.sleep(2)
     step("files written")
     # 1) Shift+Delete
     os.remove(os.path.join(desk, "budget 2026.xlsx"))
