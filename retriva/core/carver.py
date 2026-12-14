@@ -1,0 +1,115 @@
+"""Deep scan: signature-based file carving over raw sectors.
+
+The source is read in large chunks; numpy tests every sector start against
+all signature prefixes at once, so the scan runs at close to disk speed.
+Candidates are validated and sized by the resolvers in signatures.py. After
+a file is carved the scan jumps past it (like PhotoRec), which both speeds
+things up and avoids reporting thumbnails embedded inside other files.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from .models import FoundFile, ORIGIN_CARVED, Q_GOOD, category_for
+from .signatures import SIGNATURES, Reader, Signature
+
+CHUNK = 16 << 20
+
+
+class Carver:
+    def __init__(self, src, ctl, next_id, emit, *, types: list[str] | None = None,
+                 known_starts: set[int] | None = None, start: int = 0,
+                 sector: int = 512, media_only: bool = False, on_boot_sector=None):
+        self.src, self.ctl, self.next_id, self.emit = src, ctl, next_id, emit
+        sigs = [s for s in SIGNATURES if not types or s.key in types]
+        if media_only:
+            media = {"jpg", "png", "gif", "bmp", "riff", "tiff", "tiffbe", "psd", "mp4", "mkv",
+                     "asf", "flv", "ts", "m2ts", "mpg", "mxf", "mp3", "ogg", "aiff"}
+            sigs = [s for s in sigs if s.key in media]
+        self.sigs: list[Signature] = sigs
+        self.known = known_starts or set()
+        self.pos = start
+        self.sector = max(512, sector)
+        self.counts: dict[str, int] = {}
+        self.reader = Reader(src)
+        self.on_boot_sector = on_boot_sector
+        # Columns needed by the prefilter
+        self.max_col = max(o + len(b) for s in self.sigs for o, b in s.conds) if self.sigs else 1
+
+    def _candidates(self, chunk: bytes, base: int):
+        ss = self.sector
+        n = len(chunk) // ss
+        if n == 0:
+            return []
+        arr = np.frombuffer(chunk, dtype=np.uint8, count=n * ss).reshape(n, ss)
+        hits = []
+        for si, s in enumerate(self.sigs):
+            mask = None
+            for o, b in s.conds:
+                if o + len(b) > ss:
+                    continue
+                pat = np.frombuffer(b, dtype=np.uint8)
+                m = (arr[:, o:o + len(b)] == pat).all(axis=1) if len(b) > 1 else (arr[:, o] == pat[0])
+                mask = m if mask is None else (mask & m)
+                if not mask.any():
+                    break
+            if mask is not None:
+                for row in np.nonzero(mask)[0]:
+                    hits.append((base + int(row) * ss, si))
+        # NTFS / FAT boot sectors -> possible lost partitions
+        if self.on_boot_sector is not None:
+            m = (arr[:, 3:11] == np.frombuffer(b"NTFS    ", dtype=np.uint8)).all(axis=1) & \
+                (arr[:, 510] == 0x55) & (arr[:, 511] == 0xAA)
+            for row in np.nonzero(m)[0]:
+                self.on_boot_sector(base + int(row) * ss, "NTFS")
+        hits.sort()
+        return hits
+
+    def run(self):
+        size = self.src.size
+        next_free = self.pos
+        while self.pos < size:
+            self.ctl.check()
+            # Align chunk reads to the reader's block size so it can reuse them.
+            base = self.pos - (self.pos % Reader.BLOCK)
+            chunk = self.src.read(base, CHUNK)
+            if not chunk:
+                break
+            self.reader.prime(base, chunk)
+            for off, si in self._candidates(chunk, base):
+                if off < next_free or off < self.pos:
+                    continue
+                if off in self.known:
+                    continue
+                s = self.sigs[si]
+                try:
+                    hit = s.resolve(self.reader, off)
+                except Exception:
+                    hit = None
+                if not hit or hit.size <= 0 or hit.size > s.max_size:
+                    continue
+                if off + hit.size > size:
+                    hit.size = size - off
+                    hit.note = (hit.note + "; " if hit.note else "") + "file is cut off at end of device"
+                self._emit(off, hit)
+                next_free = off + hit.size
+                if next_free >= base + len(chunk):
+                    break
+            new_pos = max(base + len(chunk), next_free)
+            if new_pos % self.sector:
+                new_pos += self.sector - new_pos % self.sector
+            self.pos = new_pos
+            self.ctl.progress(min(self.pos, size), size)
+
+    def _emit(self, off: int, hit):
+        ext = hit.ext
+        n = self.counts.get(ext, 0) + 1
+        self.counts[ext] = n
+        name = hit.name or f"{ext.upper()}_{n:06d}.{ext}"
+        absoff = self.src.abs(off) if hasattr(self.src, "abs") else off
+        f = FoundFile(id=self.next_id(), name=name,
+                      path=f"/Lost Files (deep scan)/{category_for('x.' + ext)}/{ext.upper()}",
+                      size=hit.size, origin=ORIGIN_CARVED, extents=[(absoff, hit.size)],
+                      captured=hit.captured, camera=hit.camera, quality=Q_GOOD, note=hit.note,
+                      mtime=hit.captured)
+        self.emit(f)

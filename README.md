@@ -1,0 +1,199 @@
+<p align="center">
+  <img src="assets/retriva.png" width="104" alt="Retriva File Recovery logo">
+</p>
+
+<h1 align="center">Retriva File Recovery</h1>
+
+<p align="center">
+  <b>Free, open-source file recovery for Windows and Linux.</b><br>
+  Recover deleted files, photos and videos · find lost partitions · image failing drives · repair broken videos and photos<br>
+  <b>No account · no telemetry · no ads · works 100% offline</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/laur23212/RestoreX-File-Recovery/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/laur23212/RestoreX-File-Recovery?label=download&style=for-the-badge&color=3D63F5"></a>
+  <img alt="Windows | Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-6683FF?style=for-the-badge">
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-16A36A?style=for-the-badge">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/light-results-grid.png" width="90%" alt="Browsing recovered photos with thumbnails">
+</p>
+
+<p align="center"><i>A free, private alternative to commercial tools such as Recoverit, EaseUS Data Recovery, Disk Drill and Recuva.</i></p>
+
+---
+
+## Download
+
+| Platform | File | How to run |
+|---|---|---|
+| **Windows 10/11** (64-bit) | `Retriva-Setup-x.y.z-windows-x64.exe` | Run the installer, then search **“File Recovery”** in the Start menu |
+| Windows (no install) | `Retriva-x.y.z-windows-x64-portable.zip` | Unzip, run `Retriva.exe` |
+| **Linux** (x86-64) | `Retriva-x.y.z-linux-x64.AppImage` | `chmod +x Retriva-*.AppImage` then `sudo ./Retriva-*.AppImage` |
+
+➡️ **[Get the latest release](https://github.com/laur23212/RestoreX-File-Recovery/releases/latest)**. Every release includes a `SHA256SUMS.txt` so you can verify your download.
+
+> [!IMPORTANT]
+> **The golden rules of data recovery**
+> 1. Stop using the drive as soon as you notice files are missing; new data can overwrite them.
+> 2. **Never** save recovered files to the same drive you are recovering from.
+> 3. If a drive clicks, disconnects or is very slow, create a **disk image** first and recover from the image.
+
+Reading drives directly needs administrator rights: Windows asks automatically; on Linux start it with `sudo` (or use the *Restart as administrator* button in the app).
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/light-home.png" alt="Choose a location"><br><sub><b>Choose what to scan</b>: drives, USB sticks and SD cards, whole disks, Recycle Bin, Desktop, a folder or a disk image</sub></td>
+    <td width="50%"><img src="docs/screenshots/dark-results-list.png" alt="Results in dark mode"><br><sub><b>Results with original names and folders</b>, recoverability rating and file details (dark mode)</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/light-smart-search.png" alt="Smart search"><br><sub><b>Offline smart search</b>: type “photos from spring 2024 larger than 2 MB”</sub></td>
+    <td><img src="docs/screenshots/dark-results-grid.png" alt="Thumbnail view"><br><sub><b>Thumbnail view</b> to pick photos at a glance</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/light-media.png" alt="Photo and video recovery"><br><sub><b>Photo &amp; Video recovery</b> for cameras, drones, dashcams and SD cards</sub></td>
+    <td><img src="docs/screenshots/dark-video-repair.png" alt="Video repair"><br><sub><b>Video repair</b>: quick, or advanced with a sample video</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/light-disk-images.png" alt="Disk images"><br><sub><b>Disk images</b>: clone a failing drive, skipping bad sectors</sub></td>
+    <td><img src="docs/screenshots/light-settings.png" alt="Settings"><br><sub><b>Settings</b>: theme, optional updates, deep-scan file types</sub></td>
+  </tr>
+</table>
+
+---
+
+## Features
+
+### Recover from anywhere
+- Internal drives, **USB sticks, SD/microSD cards, external disks**
+- **Whole disks**, including deleted or damaged partitions (lost NTFS partitions are found and rebuilt)
+- **Recycle Bin** (Windows) / **Trash** (Linux), **Desktop**, or **any single folder**
+- **Disk image files**: `.img`, `.dd`, `.raw`, `.bin`, `.iso`, `.vhd`, `.001`
+- Windows Explorer integration: right-click a folder → **Scan for deleted files with Retriva**
+
+### Two scan engines, run automatically
+| | |
+|---|---|
+| **Quick scan** | Reads the file system's own records, so files come back **with their original names, folders and dates**. Supports **NTFS** (Windows drives; full paths, even inside deleted folders), **FAT12/16/32** (USB sticks; restores the lost first letter of short names like `IMG_1234.JPG`) and **exFAT** (SD cards and cameras; very reliable). |
+| **Deep scan** | Searches every sector for known file structures. Works after **formatting**, **file system corruption** or **RAW drives**. Each format is parsed to get its exact size, so carved files open correctly. |
+
+**Deep scan recognises 50+ formats:**
+- **Photos**: JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC/AVIF, PSD, camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, PEF)
+- **Video**: MP4, MOV, M4V, 3GP, MKV, WebM, AVI, WMV, FLV, MPEG-TS (dashcams/CCTV), AVCHD MTS/M2TS, MPG/VOB, MXF
+- **Audio**: MP3, WAV, AIFF, OGG, Opus, WMA, M4A
+- **Documents**: PDF, DOC/XLS/PPT, DOCX/XLSX/PPTX, ODT/ODS/ODP, EPUB, RTF
+- **Email & data**: Outlook PST & MSG, SQLite databases
+- **Archives & programs**: ZIP, RAR, 7-Zip, GZip, EXE/DLL
+
+### Browse and choose
+- Views by **location**, **file type** and **capture date** (EXIF date & camera model for photos)
+- **List** and **thumbnail** views, select all or whole folders with one tick
+- **Filters**: type, size, date, how the file was found, recoverability
+- **Smart search** that understands plain English (*“videos last month”*, *“pdf invoice 2023”*, *“photos larger than 5 MB”*), all processed locally
+- **Preview** images, play videos and audio, view text or hex before recovering
+- **Recoverability rating** (Excellent / Good / Poor) based on whether the data has been overwritten
+
+### Built for real-world, damaged drives
+- **Read-only**: never writes to the drive being scanned
+- **Bad sectors** are retried, skipped and logged instead of freezing the scan
+- **Waits for and reconnects** to devices that briefly disconnect (loose USB cables, card readers)
+- **Pause, stop and resume**: scans are saved automatically and can be continued later from *Saved Scans*
+- **Disk imaging** with bad-sector map and SHA-256 checksum
+
+### Repair
+- **Video repair, quick**: rebuilds the file structure and drops corrupt parts (lossless when possible)
+- **Video repair, advanced**: rebuilds **MP4/MOV files that won't play** after a camera, drone or phone lost power while recording, using a working sample video from the same device (H.264 & H.265)
+- **Photo repair**: fixes cut-off or partially corrupted JPEG/PNG files, and JPEGs with a damaged header (using a sample photo)
+
+### Also included
+- Light & dark theme, high-DPI support
+- **Command-line interface** for servers, NAS boxes and rescue USB sticks
+- Optional, **off-by-default** update checker with SHA-256-verified installs
+
+---
+
+## Privacy
+
+Retriva File Recovery is built to be trusted with your most private data:
+
+- ❌ No account or login, ❌ no telemetry or analytics, ❌ no ads, ❌ no cloud processing
+- ✅ Everything runs on your computer, **fully offline**
+- ✅ The only network feature, checking GitHub for a new version, is **off until you turn it on**, sends no personal data, and verifies every download
+
+Read the details in [PRIVACY.md](PRIVACY.md). The only file that opens a network connection is [`retriva/core/updater.py`](retriva/core/updater.py).
+
+---
+
+## Command line
+
+```bash
+retriva list                                        # list drives and partitions
+retriva scan /dev/sdb --out /media/usb/rescued      # scan and recover everything
+retriva scan \\.\E: --quick --only jpg,docx --out D:\rescued   # Windows drive E:
+retriva scan /dev/mmcblk0 --media --out ./photos    # photos & videos from an SD card
+retriva scan disk.img --json found.json             # list results only
+retriva image /dev/sdb /media/usb/sdb.img           # image a failing drive
+retriva repair GOPR0042.MP4 --sample GOPR0041.MP4   # repair a broken video
+```
+
+From source, use `python -m retriva …`. The packaged app accepts the same commands: `Retriva.exe scan …` or `./Retriva-*.AppImage scan …`.
+
+---
+
+## Run from source
+
+```bash
+git clone https://github.com/laur23212/RestoreX-File-Recovery
+cd RestoreX-File-Recovery
+python -m pip install -r requirements.txt   # Python 3.10+
+sudo ./retriva.sh                           # Linux
+retriva.bat                                 # Windows, from an administrator prompt
+```
+
+Video repair needs **FFmpeg**: on Linux `sudo apt install ffmpeg` (or your distro's equivalent). The Windows release already includes it.
+
+## Build the packages yourself
+
+| Target | Command |
+|---|---|
+| Windows `.exe` installer + portable zip | `packaging\windows\build.ps1` (needs Python and [Inno Setup 6](https://jrsoftware.org/isinfo.php)) |
+| Linux AppImage | `packaging/linux/build_appimage.sh` (build on an older distro such as Ubuntu 22.04 for the widest compatibility) |
+| Both, automatically | Push a tag like `v0.1.0`. [GitHub Actions](.github/workflows/release.yml) builds everything and publishes a release with checksums |
+
+## Project layout
+
+```
+retriva/core/blockio.py     read-only raw disk access, bad-sector skipping, reconnect
+retriva/core/devices.py     drive & partition discovery (Windows and Linux)
+retriva/core/fs/            MBR/GPT, NTFS, FAT and exFAT recovery
+retriva/core/signatures.py  50+ file formats with structure-aware sizing
+retriva/core/carver.py      fast deep scan (vectorised with NumPy)
+retriva/core/scanner.py     scan pipeline, pause/resume, saved sessions
+retriva/core/repair.py      video & photo repair
+retriva/core/updater.py     optional update checker (the only network code)
+retriva/ui/                 Qt (PySide6) user interface
+tests/                      end-to-end tests on real file-system images
+```
+
+## Tests
+
+```bash
+sudo python tests/test_engine.py    # Linux; needs dosfstools mtools ntfs-3g ffmpeg
+```
+
+The tests create real FAT32, NTFS and partitioned disk images, delete files from them, scan, recover, and check that every recovered file is **byte-for-byte identical** to the original.
+
+## Roadmap
+
+ext4 recovery, rebuilding fragmented videos, a bootable rescue USB, NAS recovery over SSH, BitLocker, translations and more. See [ROADMAP.md](ROADMAP.md). Ideas and pull requests are welcome!
+
+## License
+
+[MIT](LICENSE). Free for personal and commercial use.
+
+Retriva File Recovery is an independent open-source project and is not affiliated with Wondershare, EaseUS, CleverFiles, Piriform or any other vendor. Product names are mentioned only for comparison.

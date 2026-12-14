@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+*.img
+*.spec.bak
+ffmpeg/
+.idea/
+.vscode/

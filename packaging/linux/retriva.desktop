@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Retriva File Recovery
+GenericName=File Recovery
+Comment=Recover deleted files, photos and videos; repair corrupted videos
+Exec=retriva %F
+Icon=retriva
+Terminal=false
+Categories=System;Utility;
+Keywords=file recovery;data recovery;undelete;recover;undelete;restore;deleted;files;photos;video;repair;data;
