@@ -54,8 +54,9 @@ def apply_fixup(rec: bytearray, sector: int) -> bool:
     if usa_off + usa_cnt * 2 > len(rec) or usa_cnt < 2:
         return False
     usn = rec[usa_off:usa_off + 2]
+    stride = len(rec) // (usa_cnt - 1)        # 512 bytes, also on 4K-sector drives
     for i in range(1, usa_cnt):
-        end = i * sector
+        end = i * stride
         if end > len(rec):
             break
         if rec[end - 2:end] != usn:
@@ -219,7 +220,11 @@ class NTFSScanner:
         self.include_existing = include_existing
         self.live_starts: set[int] = set()
 
-    def run(self, path_filter: str | None = None):
+    def run(self, path_filter: str | list | None = None):
+        """``path_filter``: folder path(s) inside the volume ("/Users/Ana/Desktop");
+        only deleted files under them are reported."""
+        filters = [path_filter] if isinstance(path_filter, str) else (path_filter or [])
+        prefixes = [p.lower().rstrip("/") + "/" for p in filters]
         vol = self.vol
         rs = vol.rec_size
         dirs: dict[int, tuple] = {}   # rec -> (name, parent, seq, in_use, parent_seq)
@@ -271,7 +276,8 @@ class NTFSScanner:
             folder = "/" + path_of(c["parent"], c["pseq"])
             if folder.startswith("/$Lost Files"):
                 folder = "/$Lost Files"
-            if path_filter and not (folder + "/").lower().startswith(path_filter.lower().rstrip("/") + "/"):
+            if prefixes and not any((folder.rstrip("/") + "/").lower().startswith(p)
+                                    for p in prefixes):
                 continue
             data: Attr | None = c["data"]
             extra = ext_data.get(c["rec"], [])

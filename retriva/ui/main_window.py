@@ -163,8 +163,14 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(DISPLAY_NAME)
         self.setWindowIcon(app_icon())
-        self.resize(1320, 840)
-        self.setMinimumSize(1040, 680)
+        scr = QApplication.primaryScreen()
+        avail = scr.availableGeometry() if scr else None
+        if avail is not None:
+            self.resize(min(1320, int(avail.width() * 0.82)), min(840, int(avail.height() * 0.85)))
+        else:
+            self.resize(1180, 760)
+        self.setMinimumSize(720, 480)
+        self._compact = None
         root = QWidget()
         root.setObjectName("Root")
         self.setCentralWidget(root)
@@ -199,6 +205,8 @@ class MainWindow(QMainWindow):
         side = QFrame()
         side.setObjectName("Sidebar")
         side.setFixedWidth(246)
+        self.side = side
+        self.side_labels = []
         v = QVBoxLayout(side)
         v.setContentsMargins(0, 18, 0, 14)
         v.setSpacing(0)
@@ -208,24 +216,31 @@ class MainWindow(QMainWindow):
         ic.setPixmap(logo_pixmap(34))
         brand.addWidget(ic)
         brand.addSpacing(6)
-        names = QVBoxLayout()
+        self.brand_names = QWidget()
+        names = QVBoxLayout(self.brand_names)
+        names.setContentsMargins(0, 0, 0, 0)
         names.setSpacing(0)
         names.addWidget(label(APP_NAME, "Brand"))
         names.addWidget(label("File Recovery", "Faint"))
-        brand.addLayout(names, 1)
+        brand.addWidget(self.brand_names, 1)
+        self.brand_layout = brand
         v.addLayout(brand)
         self.nav = {}
         grp = QButtonGroup(self)
         self.nav_group = grp
         for key, text, icon in NAV:
             if text is None:
-                v.addWidget(label(key, "SideSection"))
+                sl = label(key, "SideSection")
+                sl.setProperty("orig", key)
+                self.side_labels.append(sl)
+                v.addWidget(sl)
                 continue
             b = QPushButton("  " + text)
             b.setObjectName("NavButton")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setProperty("icon_name", icon)
+            b.setProperty("nav_text", text)
             b.clicked.connect(lambda _=False, k=key: self.go(k))
             grp.addButton(b)
             v.addWidget(b)
@@ -240,13 +255,35 @@ class MainWindow(QMainWindow):
         v.addLayout(wrap)
         bottom = QHBoxLayout()
         bottom.setContentsMargins(18, 0, 12, 0)
-        bottom.addWidget(label(f"v{__version__} · offline", "Faint"), 1)
+        self.ver_label = label(f"v{__version__} · offline", "Faint")
+        bottom.addWidget(self.ver_label, 1)
         self.theme_btn = button("", "Ghost", "theme-light-dark", tip="Switch light / dark theme")
         self.theme_btn.clicked.connect(self._toggle_theme)
         bottom.addWidget(self.theme_btn)
         v.addLayout(bottom)
         self._refresh_icons()
         return side
+
+    def _set_compact(self, on: bool):
+        """Icon-only sidebar for small windows."""
+        if on == self._compact:
+            return
+        self._compact = on
+        self.side.setFixedWidth(68 if on else 246)
+        self.brand_names.setVisible(not on)
+        self.brand_layout.setContentsMargins(17 if on else 20, 0, 0 if on else 16, 10)
+        self.ver_label.setVisible(not on)
+        for sl in self.side_labels:
+            sl.setText("·" if on else sl.property("orig"))
+        for b in self.nav.values():
+            t = b.property("nav_text")
+            b.setText("" if on else "  " + t)
+            b.setToolTip(t.replace("&&", "&") if on else "")
+        self.update_btn.setText("" if on else self.update_btn.property("full") or "  Update")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._set_compact(self.width() < 1100)
 
     def _refresh_icons(self):
         for k, b in getattr(self, "nav", {}).items():
@@ -354,7 +391,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Updates", msg)
             return
         self._update_info = info
-        self.update_btn.setText(f"  Update to {info.version}")
+        self.update_btn.setProperty("full", f"  Update to {info.version}")
+        self.update_btn.setText("" if self._compact else f"  Update to {info.version}")
         self.update_btn.show()
         if force or (settings().auto_download_updates and info.asset_url):
             dlg = UpdateDialog(self, info)

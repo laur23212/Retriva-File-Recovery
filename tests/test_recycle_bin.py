@@ -82,5 +82,51 @@ def main():
     return ok == len(expected)
 
 
+def desktop_scenario():
+    """Delete a file from the Desktop, empty the Recycle Bin, scan the Desktop folder."""
+    from retriva.core.scanner import ScanSession, ScanTarget, Scanner
+    w = tempfile.mkdtemp()
+    img, mnt = f"{w}/c.img", f"{w}/m"
+    os.makedirs(mnt)
+    subprocess.run(["truncate", "-s", "64M", img], check=True)
+    subprocess.run(["mkntfs", "-F", "-q", "-f", img], check=True, capture_output=True)
+    subprocess.run(["ntfs-3g", img, mnt], check=True)
+    desk = f"{mnt}/Users/Ana/Desktop"
+    os.makedirs(desk)
+    os.makedirs(f"{mnt}/Users/Ana/Documents")
+    sid = f"{mnt}/$Recycle.Bin/S-1-5-21-1000"
+    os.makedirs(sid)
+    a, b, c = os.urandom(90_000), os.urandom(40_000), os.urandom(30_000)
+    # 1) deleted normally: Windows *moves* it into the Recycle Bin ...
+    open(f"{desk}/Holiday plan.docx", "wb").write(a)
+    os.rename(f"{desk}/Holiday plan.docx", f"{sid}/$R7Q2K1A.docx")
+    open(f"{sid}/$I7Q2K1A.docx", "wb").write(i_file("C:\\Users\\Ana\\Desktop\\Holiday plan.docx", len(a)))
+    open(f"{desk}/budget.xlsx", "wb").write(b)
+    # 3) a file from another folder - must NOT show up in a Desktop scan
+    open(f"{sid}/$RZZZ.txt", "wb").write(c)
+    open(f"{sid}/$IZZZ.txt", "wb").write(i_file("C:\\Users\\Ana\\Documents\\other.txt", len(c)))
+    # 2) Shift+Delete straight from the Desktop
+    os.remove(f"{desk}/budget.xlsx")
+    # ... and then the Recycle Bin is emptied
+    for p in os.listdir(sid):
+        os.remove(os.path.join(sid, p))
+    subprocess.run(["fusermount", "-u", mnt], check=True)
+    s = ScanSession(ScanTarget(kind="folder", title="Desktop", raw_path=img, mount="C:\\",
+                               folder="C:\\Users\\Ana\\Desktop", fs="NTFS"))
+    sc = Scanner(s, on_found=lambda x: None, on_done=lambda x: None)
+    sc.run()
+    got = {f.full_path: f for f in s.found}
+    print("  Desktop scan found:", sorted(got))
+    want = {"/Users/Ana/Desktop/Holiday plan.docx": a, "/Users/Ana/Desktop/budget.xlsx": b}
+    out = f"{w}/out"
+    recover_files(list(got.values()), img, out, keep_structure=False)
+    ok = sum(1 for p, data in want.items() if p in got and
+             open(os.path.join(out, os.path.basename(p)), "rb").read() == data)
+    shutil.rmtree(w, ignore_errors=True)
+    print(f"[Desktop scan after emptying the bin] {ok}/2 found & identical, "
+          f"{len(got) - ok} unexpected")
+    return ok == 2 and len(got) == 2
+
+
 if __name__ == "__main__":
-    sys.exit(0 if main() else 1)
+    sys.exit(0 if (main() and desktop_scenario()) else 1)

@@ -19,7 +19,7 @@ from .carver import Carver
 from .fs.detect import detect_fs, parse_partitions
 from .fs.fat import ExFATScanner, FATScanner
 from .fs.ntfs import NTFSScanner
-from .models import FoundFile, ORIGIN_LOST_PART
+from .models import FoundFile, ORIGIN_FS, ORIGIN_LOST_PART
 from .trash import scan_trash
 
 
@@ -327,7 +327,8 @@ class Scanner(threading.Thread):
         t = self.s.target
         if t.kind != "folder" or not t.folder:
             return None
-        rel = os.path.abspath(t.folder)
+        import re
+        rel = t.folder if re.match(r"^[A-Za-z]:[\\/]", t.folder) else os.path.abspath(t.folder)
         m = t.mount or ""
         if m and rel.lower().startswith(m.lower().rstrip("\\/")):
             rel = rel[len(m.rstrip("\\/")):]
@@ -340,6 +341,8 @@ class Scanner(threading.Thread):
         if not cls:
             return False
         try:
+            if fs == "NTFS":
+                return self._run_ntfs(sub, path_filter)
             sc = cls(sub, self.ctl, self.next_id, self.emit)
             sc.live_starts = self.live_starts
             sc.run(path_filter)
@@ -349,6 +352,34 @@ class Scanner(threading.Thread):
         except Exception as e:
             self.ctl.status = f"{fs} metadata damaged ({e}); deep scan will continue"
             return False
+
+    def _run_ntfs(self, sub, path_filter):
+        """NTFS scan that also understands the Recycle Bin: a file deleted from
+        the Desktop is first *moved* to C:\\$Recycle.Bin, so after emptying the
+        bin its record lives there. Those records are mapped back to the
+        original folder (from the deleted $I record) and reported there."""
+        from .trash import remap_recycle_bin
+        buf: list[FoundFile] = []
+        sc = NTFSScanner(sub, self.ctl, self.next_id, buf.append)
+        sc.live_starts = self.live_starts
+        sc.run([path_filter, "/$Recycle.Bin"] if path_filter else None)
+        t = self.s.target
+        letter = t.mount[:2].upper() if len(t.mount) >= 2 and t.mount[1] == ":" else ""
+        in_bin = [f for f in buf if f.path.lower().startswith("/$recycle.bin")]
+        bin_ids = {f.id for f in in_bin}
+        for f in buf:
+            if f.id not in bin_ids:
+                self.emit(f)
+        pf = (path_filter or "").lower().rstrip("/") + "/"
+        for f in remap_recycle_bin(in_bin, self.src.read):
+            drive = f.path[1:3] if f.path[2:3] == ":" else ""
+            if drive and (not letter or drive == letter):
+                f.path = f.path[3:] or "/"          # show it in its original folder
+                f.origin = ORIGIN_FS
+            if path_filter and not (f.path.rstrip("/") + "/").lower().startswith(pf):
+                continue
+            self.emit(f)
+        return True
 
     def _phase_quick(self):
         self._set_phase("quick")

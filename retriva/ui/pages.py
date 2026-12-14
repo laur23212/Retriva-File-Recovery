@@ -183,8 +183,9 @@ class HomePage(QWidget):
             self.sections.addWidget(section("Whole Disks · finds lost & deleted partitions"))
             w, fl = flow_box()
             for d in disks:
-                sub = f"{len(d.children)} partition(s)"
-                c = DriveCard(f"{d.name}  {d.model}".strip(), d.size, None, "DISK", "harddisk", sub)
+                n = len(d.children)
+                sub = f"{n} partition{'' if n == 1 else 's'}"
+                c = DriveCard(f"{d.name}  {d.model}".strip(), d.size, None, "", "harddisk", sub)
                 c.clicked.connect(lambda d=d: self.scan.emit(ScanTarget(
                     kind="disk", title=f"{d.name} {d.model}".strip(), raw_path=d.raw_path,
                     media_only=self.media_only), d))
@@ -204,10 +205,7 @@ class HomePage(QWidget):
         self.scan.emit(ScanTarget(kind="trash", title=TRASH_NAME, deep=False), None)
 
     def _desktop(self):
-        p = os.path.join(os.path.expanduser("~"), "Desktop")
-        if not os.path.isdir(p):
-            p = os.path.expanduser("~")
-        self.scan.emit(folder_target(p), None)
+        self.scan.emit(folder_target(devices.desktop_folder()), None)
 
     def _folder(self):
         p = QFileDialog.getExistingDirectory(self, "Choose the folder that contained the lost files")
@@ -552,11 +550,14 @@ class RepairPage(QWidget):
         opts.addWidget(b_sample)
         opts.addWidget(self.sample_lbl)
         opts.addStretch()
+        lay.addLayout(opts)
+        opts = QHBoxLayout()
         self.out_lbl = label("Save next to originals", "Faint")
         b_out = button("Output folder…", "", "folder-outline")
         b_out.clicked.connect(self._out)
         opts.addWidget(self.out_lbl)
         opts.addWidget(b_out)
+        opts.addStretch()
         self.btn = button("Repair", "Primary", "auto-fix")
         self.btn.clicked.connect(self._run)
         opts.addWidget(self.btn)
@@ -764,6 +765,22 @@ class SettingsPage(QWidget):
         row.addWidget(self.theme)
         row.addStretch()
         a.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(label("Interface size"))
+        self.scale = QComboBox()
+        for v, t in ((0.8, "Compact (80%)"), (0.9, "Small (90%)"), (1.0, "Normal (100%)"),
+                     (1.15, "Large (115%)")):
+            self.scale.addItem(t, v)
+        cur = min(range(self.scale.count()), key=lambda i: abs(self.scale.itemData(i) - st.ui_scale))
+        self.scale.setCurrentIndex(cur)
+        self.scale.currentIndexChanged.connect(self._scale)
+        row.addWidget(self.scale)
+        self.btn_restart = button("Restart to apply", "Primary", "refresh")
+        self.btn_restart.hide()
+        self.btn_restart.clicked.connect(self._restart)
+        row.addWidget(self.btn_restart)
+        row.addStretch()
+        a.addLayout(row)
 
         u = card("Updates", "update")
         u.addWidget(label("Retriva works completely offline. Update checks are optional: when "
@@ -810,7 +827,7 @@ class SettingsPage(QWidget):
             cb = QCheckBox(sig.label)
             cb.setChecked(not st.carve_types or sig.key in st.carve_types)
             cb.toggled.connect(self._types)
-            grid.addWidget(cb, i // 3, i % 3)
+            grid.addWidget(cb, i // 2, i % 2)
             self.type_checks[sig.key] = cb
         s.addLayout(grid)
 
@@ -832,6 +849,17 @@ class SettingsPage(QWidget):
         k = self.theme.currentData()
         self._set("theme", k)
         self.theme_changed.emit(k)
+
+    def _scale(self):
+        self._set("ui_scale", float(self.scale.currentData()))
+        self.btn_restart.show()
+
+    def _restart(self):
+        from PySide6.QtCore import QProcess
+        from PySide6.QtWidgets import QApplication
+        args = [] if getattr(sys, "frozen", False) else ["-m", "retriva"]
+        if QProcess.startDetached(sys.executable, args):
+            QApplication.quit()
 
     def _upd(self, v):
         self._set("check_for_updates", v)

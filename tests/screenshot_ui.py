@@ -17,7 +17,6 @@ st = settings()
 st.check_for_updates = False
 st.save()
 
-from PySide6.QtCore import QTimer  # noqa
 from PySide6.QtGui import QFont  # noqa
 from PySide6.QtWidgets import QApplication  # noqa
 

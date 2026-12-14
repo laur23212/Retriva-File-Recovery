@@ -201,6 +201,39 @@ def same_device(path_a: str, raw_device: Device | None) -> bool:
         return False
 
 
+def desktop_folder() -> str:
+    """The user's real Desktop folder (on Windows often redirected to OneDrive)."""
+    if IS_WIN:
+        try:
+            import ctypes
+            import uuid
+            guid = uuid.UUID("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}")   # FOLDERID_Desktop
+            buf = ctypes.c_wchar_p()
+            g = (ctypes.c_byte * 16).from_buffer_copy(guid.bytes_le)
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None,
+                                                         ctypes.byref(buf)) == 0:
+                path = buf.value
+                ctypes.windll.ole32.CoTaskMemFree(buf)
+                if path and os.path.isdir(path):
+                    return path
+        except Exception:
+            pass
+        for cand in (os.path.join(os.environ.get("OneDrive", ""), "Desktop"),
+                     os.path.join(os.path.expanduser("~"), "Desktop")):
+            if os.path.isdir(cand):
+                return cand
+    else:
+        try:
+            out = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True,
+                                 timeout=3).stdout.strip()
+            if out and os.path.isdir(out):
+                return out
+        except Exception:
+            pass
+    p = os.path.join(os.path.expanduser("~"), "Desktop")
+    return p if os.path.isdir(p) else os.path.expanduser("~")
+
+
 def is_admin() -> bool:
     if IS_WIN:
         try:

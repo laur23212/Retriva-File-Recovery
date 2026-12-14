@@ -88,6 +88,7 @@ def sessions_dir() -> Path:
 @dataclass
 class Settings:
     theme: str = "system"                 # system | light | dark
+    ui_scale: float = 1.0                 # 0.8 compact … 1.15 large (applied at start)
     language: str = "en"
     # Updates. None = user has not been asked yet (first-run dialog).
     check_for_updates: bool | None = None

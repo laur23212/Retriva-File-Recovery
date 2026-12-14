@@ -292,17 +292,19 @@ class PreviewPanel(QFrame):
         super().__init__()
         self.page = page
         self.setObjectName("Panel")
-        self.setMinimumWidth(270)
+        self.setMinimumWidth(200)
         self.setMaximumWidth(380)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(10)
         self.stack = QStackedWidget()
         self.stack.setObjectName("PreviewBox")
-        self.stack.setMinimumHeight(220)
+        self.stack.setMinimumHeight(110)
         self.img = QLabel()
         self.img.setAlignment(Qt.AlignCenter)
         self.img.setObjectName("PreviewBox")
+        from PySide6.QtWidgets import QSizePolicy as _SP
+        self.img.setSizePolicy(_SP.Ignored, _SP.Ignored)
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
@@ -616,7 +618,10 @@ class ResultsPage(QWidget):
         self.search.setPlaceholderText("Search… e.g. “photos from last summer > 2 MB”")
         self.search.addAction(theme.icon("magnify"), QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
-        self.search.setMinimumWidth(320)
+        self.search.setMinimumWidth(150)
+        self.search.setMaximumWidth(380)
+        from PySide6.QtWidgets import QSizePolicy as _SP
+        self.search.setSizePolicy(_SP.Expanding, _SP.Fixed)
         self.search.textChanged.connect(lambda: self.search_timer.start(250))
         self.search_timer = QTimer(self)
         self.search_timer.setSingleShot(True)
@@ -647,7 +652,7 @@ class ResultsPage(QWidget):
         self.tabs.addTab(self.tree_date, "Date")
         self.tabs.currentChanged.connect(lambda _: self._tree_selected())
         ll.addWidget(self.tabs)
-        left.setMinimumWidth(230)
+        left.setMinimumWidth(160)
         split.addWidget(left)
         # center
         center = QFrame()
@@ -763,6 +768,10 @@ class ResultsPage(QWidget):
         self.btn_recover.clicked.connect(self._recover)
         bl.addWidget(self.btn_recover)
         root.addWidget(bottom)
+        from PySide6.QtWidgets import QSizePolicy as _SP
+        for w in (self.title, self.state_lbl, self.sub_lbl, self.sel_lbl, self.count_lbl):
+            w.setSizePolicy(_SP.Ignored, _SP.Preferred)
+            w.setMinimumWidth(40)
 
     def _mk_tree(self):
         t = QTreeWidget()
@@ -794,6 +803,7 @@ class ResultsPage(QWidget):
                 "disk": "harddisk-plus"}.get(t.kind, "harddisk")
         self.loc_icon.setPixmap(theme.icon(icon, theme.c("accent")).pixmap(22, 22))
         self.title.setText(t.title + ("  ·  Photo & Video recovery" if t.media_only else ""))
+        self.title.setToolTip(self.title.text())
         self.preview.show_file(None)
         self._rebuild_trees()
         self.t0 = time.time()
@@ -891,8 +901,9 @@ class ResultsPage(QWidget):
         if s.target.kind == "trash":
             import sys as _sys
             drive = "drive C:" if _sys.platform == "win32" else "a drive"
-            self.btn_deep.setText(f"Missing files? Files removed with Shift+Delete skip the "
-                                  f"Recycle Bin - scan {drive} for all deleted files")
+            self.btn_deep.setText(f"Missing files? Scan {drive} for all deleted files")
+            self.btn_deep.setToolTip("Files removed with Shift+Delete, from USB drives or by "
+                                     "programs never go to the Recycle Bin.")
             self.btn_deep.show()
 
     def _tick(self):
@@ -936,6 +947,11 @@ class ResultsPage(QWidget):
                                      "available, and you can resume the scan later from Saved Scans.")
             if r == QMessageBox.Yes:
                 self.scanner.ctl.stop()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # Small windows: give the file list the room, hide the preview panel.
+        self.preview.setVisible(self.width() >= 820)
 
     def _deep_click(self):
         t = self.session.target

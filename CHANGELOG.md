@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 – 2026-12-14
+
+- **Desktop / folder / drive scans now find files that went through the Recycle Bin.** Windows moves a deleted file into `$Recycle.Bin`; after the bin is emptied, its record lives there. Retriva now maps those records back to their original folder and name, so they show up where you deleted them from.
+- Desktop scan uses your real Desktop folder (also when it is inside OneDrive)
+- The window can be made much smaller (720×480): the sidebar collapses to icons and the preview panel hides in narrow windows
+- New *Settings → Interface size*: Compact 80% / Small 90% / Normal / Large 115%
+- More robust NTFS record reading on 4K-sector drives
+
 ## 0.1.1 – 2026-12-14
 
 - **Recycle Bin: finds files you deleted *from* the Recycle Bin** (emptied bin or removed items), with their original names and folders, on every NTFS drive. Previously only files still inside the bin were listed.

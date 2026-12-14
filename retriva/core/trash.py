@@ -58,28 +58,17 @@ def parse_i_file(b: bytes):
     return orig, size, _ft(ft)
 
 
-def emptied_recycle_bin(raw_path: str, letter: str, ctl, next_id) -> list[FoundFile]:
-    """Find files that were deleted *from* the Recycle Bin (bin emptied, or items
-    deleted inside it) on an NTFS volume, and restore their original names and
-    folders from the deleted $I records."""
-    from .blockio import BlockSource
-    from .fs.ntfs import NTFSScanner
-    src = BlockSource(raw_path)
-    found: list[FoundFile] = []
-    try:
-        sc = NTFSScanner(src, ctl, next_id, found.append)
-        sc.run("/$Recycle.Bin")
-    finally:
-        src.close()
-    # original locations from $I records (tiny files -> data stored inside the MFT)
+def remap_recycle_bin(found: list[FoundFile], read) -> list[FoundFile]:
+    """Turn NTFS records found under /$Recycle.Bin ($R data + $I metadata files)
+    into files with their original names and folders. ``read(offset, n)`` reads
+    the raw source. Returned paths look like "/C:/Users/Ana/Desktop"."""
     meta: dict[str, tuple] = {}
     for f in found:
         if f.name.upper().startswith("$I"):
             data = f.resident
-            if data is None and f.extents and f.size < 4096:
+            if data is None and f.extents and 0 < f.size < 65536:
                 try:
-                    with BlockSource(raw_path) as s2:
-                        data = s2.read(f.extents[0][0], f.size)
+                    data = read(f.extents[0][0], f.size)
                 except Exception:
                     data = None
             info = parse_i_file(data or b"")
@@ -101,9 +90,9 @@ def emptied_recycle_bin(raw_path: str, letter: str, ctl, next_id) -> list[FoundF
         info = meta.get(key) if key else None
         if info:
             orig, _, deleted = info
-            drive, tail = orig[:2], orig[2:].replace("\\", "/")
+            drive, tail = orig[:2].upper(), orig[2:].replace("\\", "/")
             folder, oname = tail.rsplit("/", 1) if "/" in tail else ("", tail)
-            if rest or len(parts) > 2:                  # file inside a deleted folder
+            if len(parts) > 2:                          # file inside a deleted folder
                 f.path = "/" + "/".join([drive + folder.rstrip("/"), oname, *rest]).lstrip("/")
             else:
                 f.path = "/" + (drive + folder).strip("/")
@@ -111,12 +100,25 @@ def emptied_recycle_bin(raw_path: str, letter: str, ctl, next_id) -> list[FoundF
             f.deleted_time = deleted
             f.note = "Emptied from the Recycle Bin"
         else:
-            f.path = f"/{letter}/Unknown original location"
+            f.path = "/Recycle Bin - original location unknown"
             f.note = "Emptied from the Recycle Bin (original name not found)"
         f.name = name
         f.origin = ORIGIN_EMPTIED
-        f.src = raw_path
         out.append(f)
+    return out
+
+
+def emptied_recycle_bin(raw_path: str, letter: str, ctl, next_id) -> list[FoundFile]:
+    """Files deleted *from* the Recycle Bin (bin emptied, or items deleted inside
+    it) on one NTFS volume, with original names and folders."""
+    from .blockio import BlockSource
+    from .fs.ntfs import NTFSScanner
+    found: list[FoundFile] = []
+    with BlockSource(raw_path) as src:
+        NTFSScanner(src, ctl, next_id, found.append).run("/$Recycle.Bin")
+        out = remap_recycle_bin(found, src.read)
+    for f in out:
+        f.src = raw_path
     return out
 
 

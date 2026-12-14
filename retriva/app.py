@@ -27,6 +27,10 @@ def main(argv=None):
         except Exception:
             pass
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    from .config import settings as _settings
+    scale = _settings().ui_scale
+    if scale and abs(scale - 1.0) > 0.01:
+        os.environ["QT_SCALE_FACTOR"] = f"{scale:.2f}"
     from PySide6.QtWidgets import QApplication
 
     from . import APP_NAME
