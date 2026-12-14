@@ -119,6 +119,15 @@ def main():
     for d in devices.list_devices():
         print(d.name, d.raw_path, d.size, [(v.name, v.fs, v.mount) for v in d.children])
 
+    from retriva.core.blockio import BlockSource
+    with BlockSource(f"\\\\.\\{L}:") as b:
+        step(f"raw volume: size={b.size:,} sector={b.sector_size}")
+        for off, n in ((0, 16 << 20), (1 << 20, 4096), (b.size - (1 << 20), 1 << 20)):
+            t = time.time()
+            d = b.read(off, n)
+            step(f"  read {n:>9,} @ {off:>12,}: got {len(d):,} in {time.time() - t:.3f}s")
+        step(f"  read errors: {b.errors[:5]}  bad ranges: {b.bad_ranges[:5]}")
+
     expected = {k: v for k, v in data.items() if k != keep}
     results = {}
     for kind, target in (
@@ -132,7 +141,7 @@ def main():
         s = ScanSession(target)
         sc = Scanner(s, on_found=lambda b: None, on_done=lambda x: None)
         sc.run()
-        step(f"scan of {kind} finished")
+        step(f"scan of {kind} finished; read errors: {sc.read_errors[:3]}")
         print(f"\n--- {kind}: {len(s.found)} found, error={sc.error!r}")
         for f in s.found[:40]:
             print(f"   {f.origin:15} {f.quality:9} {f.size:>8}  {f.full_path}")

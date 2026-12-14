@@ -51,10 +51,13 @@ class _WinDevice:
                 raise PermissionError(err, "Access denied", path)
             raise OSError(None, ctypes.FormatError(err).strip(), path, err)
         self.h = h
+        # Let a volume handle read the whole partition, including the sectors after
+        # the end of the file system (needed for raw access to mounted volumes).
+        self._ioctl(0x00090083, 0)                     # FSCTL_ALLOW_EXTENDED_DASD_IO
         self.size, self.sector_size = self._geometry()
 
     def _ioctl(self, code, out_size):
-        out = (self.ct.c_byte * out_size)()
+        out = (self.ct.c_byte * max(out_size, 1))()
         ret = self.wt.DWORD(0)
         if self.k.DeviceIoControl(self.h, code, None, 0, out, out_size, self.ct.byref(ret), None):
             return bytes(out)[:ret.value]
@@ -74,7 +77,22 @@ class _WinDevice:
                 size = int.from_bytes(v[16:24], "little") * int.from_bytes(v[40:44], "little")
         return size, sector
 
+    MAX_IO = 4 << 20      # large single ReadFile calls on raw devices can fail (error 1450)
+
     def read(self, off: int, n: int) -> bytes:
+        if n > self.MAX_IO:
+            out = []
+            pos = off
+            while pos < off + n:
+                b = self._read_once(pos, min(self.MAX_IO, off + n - pos))
+                if not b:
+                    break
+                out.append(b)
+                pos += len(b)
+            return b"".join(out)
+        return self._read_once(off, n)
+
+    def _read_once(self, off: int, n: int) -> bytes:
         newpos = self.ct.c_longlong(0)
         if not self.k.SetFilePointerEx(self.h, off, self.ct.byref(newpos), 0):
             err = self.ct.get_last_error()
@@ -102,6 +120,7 @@ class BlockSource:
         self.retries = retries
         self.on_wait = on_wait            # callback(message) while waiting for a device
         self.bad_ranges: list[tuple[int, int]] = []
+        self.errors: list[tuple] = []       # first read errors (offset, size, code, message)
         self._lock = threading.Lock()
         self._fd = None
         self.is_device = False
@@ -203,9 +222,24 @@ class BlockSource:
         try:
             return self._raw(off, n)
         except OSError as e:
+            if len(self.errors) < 50:
+                self.errors.append((off, n, getattr(e, "winerror", None) or e.errno, str(e)))
             if self._is_disconnect(e) and self._reconnect():
                 return self._read_aligned(off, n)
-        # Fall back to sector-by-sector reading, zero-filling bad sectors.
+        # Narrow down the failing area: split into smaller reads first (fast when a
+        # drive has a few bad sectors), and only read single sectors where needed.
+        for piece in (1 << 20, 64 << 10):
+            if n > piece:
+                out = bytearray()
+                pos = off
+                while pos < off + n:
+                    b = self._read_aligned(pos, min(piece, off + n - pos))
+                    if not b:
+                        break
+                    out += b
+                    pos += len(b)
+                return bytes(out)
+        # Sector by sector, zero-filling sectors that cannot be read.
         ss = self.sector_size
         out = bytearray()
         pos = off

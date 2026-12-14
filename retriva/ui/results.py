@@ -8,10 +8,10 @@ import time
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRect, QRunnable, QSize, Qt,
                             QThread, QThreadPool, QTimer, QUrl, Signal)
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPixmap
+from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QDesktopServices, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QFileDialog,
                                QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
-                               QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QSplitter,
+                               QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
                                QStackedWidget, QStyledItemDelegate, QTableView, QTabWidget,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -46,6 +46,22 @@ def tree_path(f: FoundFile) -> str:
 
 
 # =================================================================== model
+def folder_key(f: FoundFile) -> str:
+    """Folder of a file in the browser: "" is the top level, else "/A/B"."""
+    p = tree_path(f)
+    return "" if p == "/" else p.rstrip("/")
+
+
+class FolderRow:
+    """A folder shown in the file list (File Explorer style)."""
+    __slots__ = ("key", "name")
+    id = None
+
+    def __init__(self, key: str):
+        self.key = key
+        self.name = key.rsplit("/", 1)[-1] or "/"
+
+
 class FilesModel(QAbstractTableModel):
     COLS = ["Name", "Size", "Type", "Date Modified", "Path", "Recoverability"]
     checkedChanged = Signal()
@@ -55,12 +71,56 @@ class FilesModel(QAbstractTableModel):
     def __init__(self):
         super().__init__()
         self.all: list[FoundFile] = []
-        self.view: list[FoundFile] = []
+        self.view: list = []                       # FolderRow | FoundFile
         self.checked: set[int] = set()
         self.thumbs: dict[int, QPixmap] = {}
         self.pred = lambda f: True
         self._sort = (None, Qt.AscendingOrder)
+        # folder index for browsing
+        self.dir_files: dict[str, list[FoundFile]] = {}
+        self.dir_children: dict[str, set[str]] = {}
+        self.browse = True                         # False = flat list (search / type / date)
+        self.cur = ""                              # current folder in browse mode
+        self._rec: dict[str, list[FoundFile]] = {}
+        self.dirty = False
 
+    def clear(self):
+        self.beginResetModel()
+        self.all, self.view, self.checked, self.thumbs = [], [], set(), {}
+        self.dir_files, self.dir_children, self._rec = {}, {}, {}
+        self.cur = ""
+        self.endResetModel()
+
+    # ---------------------------------------------------------------- index
+    def _index(self, files):
+        for f in files:
+            k = folder_key(f)
+            self.dir_files.setdefault(k, []).append(f)
+            while k:
+                parent = k.rsplit("/", 1)[0]
+                ch = self.dir_children.setdefault(parent, set())
+                if k in ch:
+                    break
+                ch.add(k)
+                k = parent
+
+    def rec_files(self, key: str) -> list[FoundFile]:
+        """All files under folder ``key`` that pass the current filters."""
+        r = self._rec.get(key)
+        if r is None:
+            r = [f for f in self.dir_files.get(key, []) if self.pred(f)]
+            for c in self.dir_children.get(key, ()):
+                r.extend(self.rec_files(c))
+            self._rec[key] = r
+        return r
+
+    def files_of(self, rows) -> list[FoundFile]:
+        out = []
+        for r in rows:
+            out.extend(self.rec_files(r.key) if isinstance(r, FolderRow) else [r])
+        return out
+
+    # ------------------------------------------------------------ Qt model
     def rowCount(self, p=QModelIndex()):
         return 0 if p.isValid() else len(self.view)
 
@@ -78,11 +138,47 @@ class FilesModel(QAbstractTableModel):
             fl |= Qt.ItemIsUserCheckable
         return fl
 
+    def _folder_state(self, row: FolderRow):
+        files = self.rec_files(row.key)
+        if not files:
+            return Qt.Unchecked
+        n = sum(1 for f in files if f.id in self.checked)
+        return Qt.Checked if n == len(files) else Qt.PartiallyChecked if n else Qt.Unchecked
+
     def data(self, idx, role=Qt.DisplayRole):
         if not idx.isValid() or idx.row() >= len(self.view):
             return None
         f = self.view[idx.row()]
         col = idx.column()
+        if isinstance(f, FolderRow):
+            if role == Qt.DisplayRole:
+                if col == 0:
+                    return f.name
+                files = self.rec_files(f.key)
+                if col == 1:
+                    return human_size(sum(x.size for x in files))
+                if col == 2:
+                    return "Folder"
+                if col == 4:
+                    return f.key or "/"
+                if col == 5:
+                    return f"{len(files):,} files"
+                return ""
+            if role == Qt.CheckStateRole and col == 0:
+                return self._folder_state(f)
+            if role == Qt.DecorationRole and col == 0:
+                return folder_icon(f.key)
+            if role == Qt.ForegroundRole and col > 0:
+                return QColor(theme.c("muted"))
+            if role == self.FileRole:
+                return f
+            if role == Qt.ToolTipRole:
+                return f"{f.key}\nDouble-click to open"
+            if role == Qt.FontRole and col == 0:
+                fo = QFont()
+                fo.setWeight(QFont.Medium)
+                return fo
+            return None
         if role == Qt.DisplayRole:
             if col == 0:
                 return f.name
@@ -102,6 +198,8 @@ class FilesModel(QAbstractTableModel):
             return theme.cat_icon(f.category)
         elif role == Qt.ForegroundRole and col == 5:
             return QColor(theme.c(QUALITY_COLOR.get(f.quality, "muted")))
+        elif role == Qt.ForegroundRole and col == 0 and f.quality == Q_ERASED:
+            return QColor(theme.c("faint"))
         elif role == Qt.ForegroundRole and col in (1, 2, 3, 4):
             return QColor(theme.c("muted"))
         elif role == Qt.ToolTipRole:
@@ -115,19 +213,31 @@ class FilesModel(QAbstractTableModel):
 
     def setData(self, idx, value, role=Qt.EditRole):
         if role == Qt.CheckStateRole and idx.column() == 0:
-            f = self.view[idx.row()]
+            row = self.view[idx.row()]
+            if isinstance(row, FolderRow):
+                on = self._folder_state(row) != Qt.Checked
+                self.set_checked(self.rec_files(row.key), on)
+                return True
             if Qt.CheckState(value) == Qt.Checked:
-                self.checked.add(f.id)
+                self.checked.add(row.id)
             else:
-                self.checked.discard(f.id)
+                self.checked.discard(row.id)
             self.dataChanged.emit(idx, idx, [Qt.CheckStateRole])
             self.checkedChanged.emit()
             return True
         return False
 
-    # --- data management
+    # ------------------------------------------------------ data management
     def add(self, files: list[FoundFile]):
         self.all.extend(files)
+        self._index(files)
+        self._rec = {}
+        if self.browse:
+            cur = self.cur
+            if any(folder_key(f) == cur or folder_key(f).startswith(cur + "/") or not cur
+                   for f in files):
+                self.dirty = True          # refreshed by the page timer, not on every batch
+            return
         new = [f for f in files if self.pred(f)]
         if new:
             if self._sort[0] is not None:
@@ -143,8 +253,16 @@ class FilesModel(QAbstractTableModel):
         self.refilter()
 
     def refilter(self):
+        self.dirty = False
+        self._rec = {}
         self.beginResetModel()
-        self.view = [f for f in self.all if self.pred(f)]
+        if self.browse:
+            folders = [FolderRow(k) for k in self.dir_children.get(self.cur, ())]
+            folders = [r for r in folders if self.rec_files(r.key)]
+            files = [f for f in self.dir_files.get(self.cur, []) if self.pred(f)]
+            self.view = folders + files
+        else:
+            self.view = [f for f in self.all if self.pred(f)]
         self._apply_sort()
         self.endResetModel()
 
@@ -156,12 +274,21 @@ class FilesModel(QAbstractTableModel):
 
     def _apply_sort(self):
         col, order = self._sort
-        if col is None:
-            return
-        keys = {0: lambda f: f.name.lower(), 1: lambda f: f.size, 2: lambda f: f.ext,
-                3: lambda f: f.mtime or 0, 4: lambda f: tree_path(f).lower(),
-                5: lambda f: {Q_EXCELLENT: 0, Q_GOOD: 1, Q_ERASED: 4}.get(f.quality, 2)}
-        self.view.sort(key=keys.get(col, keys[0]), reverse=(order == Qt.DescendingOrder))
+        rev = order == Qt.DescendingOrder
+        folders = [r for r in self.view if isinstance(r, FolderRow)]
+        files = [r for r in self.view if not isinstance(r, FolderRow)]
+        special = {"/Deleted from Recycle Bin": 0, "/Still in Recycle Bin": 1}
+        folders.sort(key=lambda r: (special.get(r.key, 2), r.name.lower()))
+        if col is not None:
+            keys = {0: lambda f: f.name.lower(), 1: lambda f: f.size, 2: lambda f: f.ext,
+                    3: lambda f: f.mtime or 0, 4: lambda f: tree_path(f).lower(),
+                    5: lambda f: {Q_EXCELLENT: 0, Q_GOOD: 1, Q_ERASED: 4}.get(f.quality, 2)}
+            files.sort(key=keys.get(col, keys[0]), reverse=rev)
+            if col == 0 and rev:
+                folders.reverse()
+        else:
+            files.sort(key=lambda f: f.name.lower())
+        self.view = folders + files
 
     def set_checked(self, files, on: bool):
         ids = {f.id for f in files}
@@ -180,10 +307,25 @@ class FilesModel(QAbstractTableModel):
     def set_thumb(self, fid, pm):
         self.thumbs[fid] = pm
         for r, f in enumerate(self.view):
-            if f.id == fid:
+            if getattr(f, "id", None) == fid:
                 i = self.index(r, 0)
                 self.dataChanged.emit(i, i, [self.ThumbRole])
                 break
+
+
+_FOLDER_ICONS = {}
+
+
+def folder_icon(key: str = "", size=None):
+    special = {"/Deleted from Recycle Bin": ("delete-restore", "accent"),
+               "/Still in Recycle Bin": ("delete-outline", "muted"),
+               "/Lost Files (deep scan)": ("magnify-scan", "accent"),
+               "/$Lost Files": ("folder-alert", "warn")}
+    name, col = special.get(key, ("folder", None))
+    ck = (name, col, theme.current())
+    if ck not in _FOLDER_ICONS:
+        _FOLDER_ICONS[ck] = theme.icon(name, theme.c(col) if col else "#F2B430")
+    return _FOLDER_ICONS[ck]
 
 
 # ============================================================ thumbnails
@@ -238,6 +380,14 @@ class GridDelegate(QStyledItemDelegate):
         p.setBrush(QColor(theme.c("sel_row") if sel else theme.c("hover") if hover else theme.c("surface")))
         p.drawRoundedRect(r, 10, 10)
         img_r = QRect(r.x() + 8, r.y() + 8, r.width() - 16, r.height() - 58)
+        if isinstance(f, FolderRow):
+            state = self.model._folder_state(f)
+            ic = folder_icon(f.key).pixmap(84, 84)
+            p.drawPixmap(img_r.center().x() - 42, img_r.center().y() - 42, ic)
+            self._check(p, r, state == Qt.Checked, state == Qt.PartiallyChecked)
+            self._texts(p, r, f.name, f"{len(self.model.rec_files(f.key)):,} files")
+            p.restore()
+            return
         pm = idx.data(FilesModel.ThumbRole)
         if pm is None and f.ext in IMAGE_EXTS:
             self.request_thumb(f)
@@ -249,38 +399,42 @@ class GridDelegate(QStyledItemDelegate):
         else:
             ic = theme.cat_icon(f.category).pixmap(56, 56)
             p.drawPixmap(img_r.center().x() - 28, img_r.center().y() - 28, ic)
-        # checkbox
+        self._check(p, r, f.id in self.model.checked)
+        self._texts(p, r, f.name, human_size(f.size))
+        p.restore()
+
+    def _check(self, p, r, checked, partial=False):
         cb = QRect(r.x() + 8, r.y() + 8, 18, 18)
-        checked = f.id in self.model.checked
-        p.setPen(QColor(theme.c("accent") if checked else theme.c("faint")))
-        p.setBrush(QColor(theme.c("accent") if checked else theme.c("surface")))
+        on = checked or partial
+        p.setPen(QColor(theme.c("accent") if on else theme.c("faint")))
+        p.setBrush(QColor(theme.c("accent") if on else theme.c("surface")))
         p.drawRoundedRect(cb, 4, 4)
-        if checked:
+        if on:
             p.setPen(QColor("white"))
             f2 = p.font()
             f2.setBold(True)
             p.setFont(f2)
-            p.drawText(cb, Qt.AlignCenter, "✓")
-        # name / size
+            p.drawText(cb, Qt.AlignCenter, "✓" if checked else "–")
+
+    def _texts(self, p, r, name, sub):
         p.setPen(QColor(theme.c("text")))
         fn = p.font()
         fn.setBold(False)
         fn.setPointSizeF(max(8.0, fn.pointSizeF() - 0.5))
         p.setFont(fn)
         name_r = QRect(r.x() + 8, r.bottom() - 46, r.width() - 16, 20)
-        p.drawText(name_r, Qt.AlignCenter, p.fontMetrics().elidedText(f.name, Qt.ElideMiddle, name_r.width()))
+        p.drawText(name_r, Qt.AlignCenter, p.fontMetrics().elidedText(name, Qt.ElideMiddle, name_r.width()))
         p.setPen(QColor(theme.c("muted")))
-        p.drawText(QRect(r.x() + 8, r.bottom() - 26, r.width() - 16, 18), Qt.AlignCenter,
-                   human_size(f.size))
-        p.restore()
+        p.drawText(QRect(r.x() + 8, r.bottom() - 26, r.width() - 16, 18), Qt.AlignCenter, sub)
 
     def editorEvent(self, ev, model, opt, idx):
         if ev.type() == ev.Type.MouseButtonRelease:
             r = opt.rect.adjusted(5, 5, -5, -5)
             if QRect(r.x() + 4, r.y() + 4, 28, 28).contains(ev.position().toPoint()):
                 f = idx.data(FilesModel.FileRole)
-                self.model.setData(idx.siblingAtColumn(0),
-                                   Qt.Unchecked if f.id in self.model.checked else Qt.Checked,
+                on = (self.model._folder_state(f) != Qt.Checked) if isinstance(f, FolderRow) \
+                    else f.id not in self.model.checked
+                self.model.setData(idx.siblingAtColumn(0), Qt.Checked if on else Qt.Unchecked,
                                    Qt.CheckStateRole)
                 return True
         return False
@@ -347,6 +501,23 @@ class PreviewPanel(QFrame):
             self.btn_preview.setEnabled(False)
             self.btn_open.setEnabled(False)
             return
+        if isinstance(f, FolderRow):
+            files = self.page.model.rec_files(f.key)
+            self.img.setPixmap(folder_icon(f.key).pixmap(110, 110))
+            self.name.setText(f.name)
+            cats = {}
+            for x in files:
+                cats[x.category] = cats.get(x.category, 0) + 1
+            rows = [self._row("Files", f"{len(files):,}"),
+                    self._row("Size", human_size(sum(x.size for x in files))),
+                    self._row("Path", f.key or "/")]
+            rows += [self._row(c, f"{n:,}") for c, n in sorted(cats.items(), key=lambda t: -t[1])[:5]]
+            self.info.setText("<table>" + "".join(rows) + "</table>")
+            self.btn_preview.setEnabled(False)
+            self.btn_open.setEnabled(True)
+            self.btn_open.setText("Open folder")
+            return
+        self.btn_open.setText("Open")
         self.btn_preview.setEnabled(True)
         self.btn_open.setEnabled(f.size > 0)
         self.name.setText(f.name)
@@ -379,7 +550,7 @@ class PreviewPanel(QFrame):
         self.img.setPixmap(pm.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def thumb_ready(self, fid):
-        if self.f and self.f.id == fid and self.stack.currentWidget() is self.img:
+        if self.f and getattr(self.f, "id", None) == fid and self.stack.currentWidget() is self.img:
             self._set_pixmap(self.page.model.thumbs[fid])
 
     def _stop_media(self):
@@ -455,6 +626,9 @@ class PreviewPanel(QFrame):
 
     def open_external(self):
         if not self.f:
+            return
+        if isinstance(self.f, FolderRow):
+            self.page.open_folder(self.f.key)
             return
         path = self._temp_copy()
         if path:
@@ -584,11 +758,19 @@ class ResultsPage(QWidget):
         self.btn_back = button("Home", "", "home-outline")
         self.btn_back.clicked.connect(self._go_back)
         top.addWidget(self.btn_back)
+        self.btn_up = QToolButton()
+        self.btn_up.setIcon(theme.icon("arrow-up", None, "text"))
+        self.btn_up.setToolTip("Up one folder (Backspace)")
+        self.btn_up.clicked.connect(self._go_up)
+        top.addWidget(self.btn_up)
         self.loc_icon = QLabel()
         top.addWidget(self.loc_icon)
-        self.title = label("", "H2")
-        top.addWidget(self.title)
-        top.addStretch()
+        self.title = QWidget()                       # breadcrumb path bar
+        self.crumbs = QHBoxLayout(self.title)
+        self.crumbs.setContentsMargins(0, 0, 0, 0)
+        self.crumbs.setSpacing(0)
+        top.addWidget(self.title, 1)
+        self.scan_title = ""
         seg = QFrame()
         seg.setObjectName("Segment")
         sl = QHBoxLayout(seg)
@@ -690,6 +872,8 @@ class ResultsPage(QWidget):
         hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.setIconSize(QSize(20, 20))
         self.table.selectionModel().currentRowChanged.connect(self._current_changed)
+        self.table.doubleClicked.connect(self._open_row)
+        self.table.activated.connect(self._open_row)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         self.grid = QListView()
@@ -705,6 +889,9 @@ class ResultsPage(QWidget):
         self.grid_delegate = GridDelegate(self.model, self.request_thumb)
         self.grid.setItemDelegate(self.grid_delegate)
         self.grid.selectionModel().currentChanged.connect(self._current_changed)
+        self.grid.doubleClicked.connect(self._open_row)
+        QShortcut(QKeySequence(Qt.Key_Backspace), self, self._go_up)
+        QShortcut(QKeySequence("Alt+Up"), self, self._go_up)
         self.views = QStackedWidget()
         self.views.addWidget(self.table)
         self.views.addWidget(self.grid)
@@ -769,8 +956,10 @@ class ResultsPage(QWidget):
         bl.addWidget(self.btn_recover)
         root.addWidget(bottom)
         from PySide6.QtWidgets import QSizePolicy as _SP
-        for w in (self.title, self.state_lbl, self.sub_lbl, self.sel_lbl, self.count_lbl):
-            w.setSizePolicy(_SP.Ignored, _SP.Preferred)
+        for w in (self.title, self.state_lbl, self.sub_lbl):
+            w.setSizePolicy(_SP.Expanding, _SP.Preferred)
+            w.setMinimumWidth(40)
+        for w in (self.sel_lbl, self.count_lbl):
             w.setMinimumWidth(40)
 
     def _mk_tree(self):
@@ -792,18 +981,18 @@ class ResultsPage(QWidget):
         self.session = session
         self.device = device
         self._close_source()
-        self.model.beginResetModel()
-        self.model.all, self.model.view, self.model.checked, self.model.thumbs = [], [], set(), {}
-        self.model.endResetModel()
+        self.model.clear()
+        self.model.browse = True
         self.node_filter = None
+        self.tabs.setCurrentIndex(0)
         self._thumb_pending.clear()
         self.search.clear()
         t = session.target
         icon = {"trash": "delete-restore", "folder": "folder-search-outline", "image": "disc",
                 "disk": "harddisk-plus"}.get(t.kind, "harddisk")
         self.loc_icon.setPixmap(theme.icon(icon, theme.c("accent")).pixmap(22, 22))
-        self.title.setText(t.title + ("  ·  Photo & Video recovery" if t.media_only else ""))
-        self.title.setToolTip(self.title.text())
+        self.scan_title = t.title + ("  ·  Photos & videos" if t.media_only else "")
+        self._update_crumbs()
         self.preview.show_file(None)
         self._rebuild_trees()
         self.t0 = time.time()
@@ -860,6 +1049,7 @@ class ResultsPage(QWidget):
 
     def _on_done(self, session):
         self.timer.stop()
+        self._refresh_view_if_dirty()
         self._rebuild_trees()
         self._finished_ui()
 
@@ -981,7 +1171,27 @@ class ResultsPage(QWidget):
         self.back.emit()
 
     # ------------------------------------------------------------ trees
+    def _refresh_view_if_dirty(self):
+        """New results arrived in the folder being viewed: refresh, keep the selection."""
+        if not self.model.dirty:
+            return
+        cur = self.table.currentIndex()
+        row = cur.data(FilesModel.FileRole) if cur.isValid() else None
+        key = row.key if isinstance(row, FolderRow) else getattr(row, "id", None)
+        vpos = self.table.verticalScrollBar().value()
+        self.model.refilter()
+        self._update_counts()
+        if key is not None:
+            for i, r in enumerate(self.model.view):
+                if (isinstance(r, FolderRow) and r.key == key) or getattr(r, "id", -1) == key:
+                    self.table.selectionModel().blockSignals(True)
+                    self.table.setCurrentIndex(self.model.index(i, 0))
+                    self.table.selectionModel().blockSignals(False)
+                    break
+        self.table.verticalScrollBar().setValue(vpos)
+
     def _rebuild_trees_if_dirty(self):
+        self._refresh_view_if_dirty()
         if self.tree_dirty:
             self._rebuild_trees()
 
@@ -998,7 +1208,8 @@ class ResultsPage(QWidget):
             for part in parts:
                 acc += "/" + part
                 counts[acc] = counts.get(acc, 0) + 1
-        self._fill(self.tree_path, "All files", len(files), counts, ("path", ""), cur)
+        self._fill(self.tree_path, "All files", len(files), counts, ("path", ""),
+                   ("path", self.model.cur) if self.model.cur else None)
         # type tree
         tc: dict[str, int] = {}
         for f in files:
@@ -1086,10 +1297,109 @@ class ResultsPage(QWidget):
     def _tree_selected(self):
         tree = self.tabs.currentWidget()
         sel = tree.selectedItems() if tree else []
-        self.node_filter = sel[0].data(0, Qt.UserRole) if sel else None
-        if self.node_filter and self.node_filter[1] == "":
+        node = sel[0].data(0, Qt.UserRole) if sel else None
+        if self.tabs.currentIndex() == 0:
+            # Location: browse folders like File Explorer
             self.node_filter = None
+            self.model.cur = node[1] if node else self.model.cur
+        else:
+            self.node_filter = node if node and node[1] != "" else None
         self._apply_filters()
+
+    # -------------------------------------------------------- browsing
+    def open_folder(self, key: str):
+        if self.tabs.currentIndex() != 0:
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentIndex(0)
+            self.tabs.blockSignals(False)
+        if self.search.text():
+            self.search.blockSignals(True)
+            self.search.clear()
+            self.search.blockSignals(False)
+        self.model.cur = key
+        self._sync_tree()
+        self._apply_filters()
+
+    def _go_up(self):
+        if self.model.browse and self.model.cur:
+            self.open_folder(self.model.cur.rsplit("/", 1)[0])
+
+    def _open_row(self, idx):
+        row = idx.data(FilesModel.FileRole) if idx.isValid() else None
+        if isinstance(row, FolderRow):
+            self.open_folder(row.key)
+        elif row is not None:
+            self.preview.show_file(row)
+            self.preview.preview_full()
+
+    def _sync_tree(self):
+        """Select the current folder in the Location tree (without re-filtering)."""
+        t = self.tree_path
+        t.blockSignals(True)
+        t.clearSelection()
+        stack = [t.invisibleRootItem()]
+        while stack:
+            n = stack.pop()
+            for i in range(n.childCount()):
+                ch = n.child(i)
+                if ch.data(0, Qt.UserRole)[1] == self.model.cur:
+                    ch.setSelected(True)
+                    p = ch.parent()
+                    while p:
+                        p.setExpanded(True)
+                        p = p.parent()
+                    t.scrollToItem(ch)
+                    stack = []
+                    break
+                stack.append(ch)
+        t.blockSignals(False)
+
+    def _update_crumbs(self):
+        while self.crumbs.count():
+            it = self.crumbs.takeAt(0)
+            w = it.widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        browse = self.model.browse
+        parts = [p for p in self.model.cur.split("/") if p] if browse else []
+        items = [(self.scan_title or "Results", "")]
+        acc = ""
+        for p in parts:
+            acc += "/" + p
+            items.append((p, acc))
+        if len(items) > 4:                            # keep it short: first … last two
+            items = [items[0], ("…", items[-3][1])] + items[-2:]
+        for i, (name, key) in enumerate(items):
+            if i:
+                sep = QLabel("›")
+                sep.setObjectName("Faint")
+                sep.setContentsMargins(4, 0, 4, 0)
+                self.crumbs.addWidget(sep)
+            last = i == len(items) - 1
+            b = QPushButton(name)
+            b.setObjectName("Crumb")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(key or "/")
+            b.setProperty("current", last)
+            b.clicked.connect(lambda _=False, k=key: self.open_folder(k))
+            fm = b.fontMetrics()
+            b.setText(fm.elidedText(name, Qt.ElideMiddle, 220))
+            self.crumbs.addWidget(b)
+        if not browse:
+            sep = QLabel("›")
+            sep.setObjectName("Faint")
+            sep.setContentsMargins(4, 0, 4, 0)
+            self.crumbs.addWidget(sep)
+            what = "Search results" if self.search.text().strip() else (
+                ("File type" if self.tabs.currentIndex() == 1 else "Date") +
+                (f": {self.node_filter[1].strip('/').replace('/', ' › ')}" if self.node_filter else ""))
+            lb = QLabel(what)
+            lb.setObjectName("H2")
+            self.crumbs.addWidget(lb)
+        self.crumbs.addStretch()
+        self.btn_up.setEnabled(browse and bool(self.model.cur))
 
     def _node_pred(self, node):
         if not node:
@@ -1222,7 +1532,11 @@ class ResultsPage(QWidget):
         return lambda f: all(p(f) for p in preds)
 
     def _apply_filters(self):
+        browse = self.tabs.currentIndex() == 0 and not self.search.text().strip()
+        self.model.browse = browse
+        self.table.setColumnHidden(4, browse)
         self.model.set_predicate(self._filter_pred())
+        self._update_crumbs()
         self._update_counts()
         if self.preview.f is not None and self.preview.f not in self.model.view:
             self.preview.show_file(None)
@@ -1230,12 +1544,21 @@ class ResultsPage(QWidget):
     def _update_counts(self):
         shown = len(self.model.view)
         self.no_match.setVisible(shown == 0 and len(self.model.all) > 0)
-        self.count_lbl.setText(f"{shown:,} items" if shown == len(self.model.all)
-                               else f"{shown:,} of {len(self.model.all):,} items")
+        if self.model.browse:
+            nf = sum(1 for r in self.model.view if isinstance(r, FolderRow))
+            parts = []
+            if nf:
+                parts.append(f"{nf:,} folder{'s' if nf != 1 else ''}")
+            if shown - nf:
+                parts.append(f"{shown - nf:,} file{'s' if shown - nf != 1 else ''}")
+            self.count_lbl.setText(" · ".join(parts))
+        else:
+            self.count_lbl.setText(f"{shown:,} files" if shown == len(self.model.all)
+                                   else f"{shown:,} of {len(self.model.all):,} files")
 
     # ---------------------------------------------------------- selection
     def _select_all(self, on):
-        self.model.set_checked(self.model.view, on)
+        self.model.set_checked(self.model.files_of(self.model.view), on)
 
     def _update_selection(self):
         files = self.model.checked_files()
@@ -1255,8 +1578,11 @@ class ResultsPage(QWidget):
         rows = {i.row() for i in self.table.selectionModel().selectedRows()}
         if idx.isValid():
             rows.add(idx.row())
-        files = [self.model.view[r] for r in rows if r < len(self.model.view)]
+        rows_ = [self.model.view[r] for r in rows if r < len(self.model.view)]
+        files = self.model.files_of(rows_)
         m = QMenu(self)
+        if len(rows_) == 1 and isinstance(rows_[0], FolderRow):
+            m.addAction(folder_icon(), "Open", lambda: self.open_folder(rows_[0].key))
         if files:
             m.addAction(theme.icon("checkbox-marked-outline"), f"Check {len(files)} selected",
                         lambda: self.model.set_checked(files, True))

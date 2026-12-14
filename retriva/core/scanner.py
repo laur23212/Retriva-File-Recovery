@@ -173,6 +173,7 @@ class Scanner(threading.Thread):
         self.lost_parts: list[tuple[int, str]] = []
         self.live_starts: set[int] = set()
         self.erased = 0
+        self.read_errors: list = []
         self.src = None
         self.error = ""
         t = session.target
@@ -252,6 +253,7 @@ class Scanner(threading.Thread):
             self.s.elapsed += time.time() - t0
             if self.src is not None:
                 self.s.bad_bytes = sum(l for _, l in getattr(self.src, "bad_ranges", []))
+                self.read_errors = list(getattr(self.src, "errors", []))
             try:
                 self.s.save()
             except Exception:

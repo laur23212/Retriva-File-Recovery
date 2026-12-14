@@ -94,6 +94,10 @@ QPushButton#Big {{ padding: 12px 34px; font-size: 14px; border-radius: 10px; }}
 QPushButton#Ghost {{ background: transparent; border: none; padding: 6px 8px; }}
 QPushButton#Ghost:hover {{ background: {hover}; }}
 QPushButton#Link {{ background: transparent; border: none; color: {accent}; padding: 0; }}
+QPushButton#Crumb {{ background: transparent; border: none; padding: 5px 7px; border-radius: 7px;
+                    color: {muted}; font-size: 14px; }}
+QPushButton#Crumb:hover {{ background: {hover}; color: {text}; }}
+QPushButton#Crumb[current="true"] {{ color: {text}; font-weight: 600; }}
 QToolButton {{ background: transparent; border: none; border-radius: 7px; padding: 5px; }}
 QToolButton:hover {{ background: {hover}; }}
 QToolButton:checked {{ background: {accent_soft}; }}
@@ -119,6 +123,9 @@ QCheckBox::indicator, QTreeView::indicator, QTableView::indicator, QListView::in
 QCheckBox::indicator:checked, QTreeView::indicator:checked, QTableView::indicator:checked,
 QListView::indicator:checked {{ background: {accent}; border-color: {accent};
     image: url(:/check.svg); }}
+QCheckBox::indicator:indeterminate, QTreeView::indicator:indeterminate,
+QTableView::indicator:indeterminate, QListView::indicator:indeterminate {{
+    background: {accent}; border-color: {accent}; image: url(:/dash.svg); }}
 QRadioButton {{ spacing: 7px; }}
 QRadioButton::indicator {{ width: 14px; height: 14px; border-radius: 8px; border: 1.5px solid {faint};
                           background: {surface}; }}
@@ -187,6 +194,9 @@ def _register_check_resource(color="#687389"):
     if not os.path.exists(p):
         with open(p, "wb") as fh:
             fh.write(CHECK_SVG)
+    with open(os.path.join(d, "dash.svg"), "w") as fh:
+        fh.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M4 8h8' "
+                 "stroke='white' stroke-width='2.2' stroke-linecap='round'/></svg>")
     for name, path in (("chev", "M3 6l5 5 5-5"), ("chevup", "M3 10l5-5 5 5")):
         with open(os.path.join(d, f"{name}-{color[1:]}.svg"), "w") as fh:
             fh.write(f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='{path}' "
@@ -203,7 +213,8 @@ def apply(app, mode: str):
     base = os.path.dirname(check)
     qss = (QSS.format(**p).replace(":/check.svg", check)
            .replace(":/chev.svg", f"{base}/chev-{p['muted'][1:]}.svg")
-           .replace(":/chevup.svg", f"{base}/chevup-{p['muted'][1:]}.svg"))
+           .replace(":/chevup.svg", f"{base}/chevup-{p['muted'][1:]}.svg")
+           .replace(":/dash.svg", f"{base}/dash.svg"))
     app.setStyleSheet(qss)
     pal = app.palette()
     for role, key in ((QPalette.Window, "bg"), (QPalette.Base, "surface"),

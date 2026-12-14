@@ -102,6 +102,31 @@ def parse_attrs(rec: bytes) -> list[Attr]:
     return out
 
 
+def _first_data_lcn(rec) -> int:
+    """First cluster of the unnamed, non-resident $DATA attribute (0 if none)."""
+    pos = rec[0x14] | (rec[0x15] << 8)
+    n = len(rec)
+    while pos + 16 <= n:
+        atype = int.from_bytes(rec[pos:pos + 4], "little")
+        alen = int.from_bytes(rec[pos + 4:pos + 8], "little")
+        if atype == 0xFFFFFFFF or alen < 16 or pos + alen > n:
+            return 0
+        if atype == ATTR_DATA and rec[pos + 8] and rec[pos + 9] == 0 and pos + 34 <= n:
+            if int.from_bytes(rec[pos + 16:pos + 24], "little") == 0:
+                r = pos + (rec[pos + 32] | (rec[pos + 33] << 8))
+                if r >= n:
+                    return 0
+                h = rec[r]
+                ls, os_ = h & 15, h >> 4
+                if not os_:
+                    return 0
+                return int.from_bytes(rec[r + 1 + ls:r + 1 + ls + os_], "little", signed=True)
+        if atype > ATTR_DATA:
+            return 0
+        pos += alen
+    return 0
+
+
 def parse_filename(v: bytes):
     if len(v) < 66:
         return None
@@ -353,6 +378,15 @@ class NTFSScanner:
         base = struct.unpack_from("<Q", rec, 0x20)[0] & 0xFFFFFFFFFFFF
         in_use = bool(flags & 1)
         is_dir = bool(flags & 2)
+        if in_use and (base or (not is_dir and not self.include_existing)):
+            # Existing file (most records on a system drive): only note where its data
+            # starts, so the deep scan doesn't report it again. Fast path, no full parse.
+            if not base:
+                lcn = _first_data_lcn(rec)
+                if lcn:
+                    off = lcn * self.vol.cluster
+                    self.live_starts.add(self.src.abs(off) if hasattr(self.src, "abs") else off)
+            return
         try:
             attrs = parse_attrs(rec)
         except Exception:
