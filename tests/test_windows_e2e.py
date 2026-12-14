@@ -97,7 +97,12 @@ def main():
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=90)
     put(os.path.join(desk, "Holiday photo.jpg"), buf.getvalue())
-    put(os.path.join(desk, "budget 2026.xlsx"), os.urandom(70_000))
+    xb = io.BytesIO()
+    with zipfile.ZipFile(xb, "w", zipfile.ZIP_DEFLATED) as z:   # a real .xlsx (ZIP) file
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("xl/workbook.xml", "<workbook/>")
+        z.writestr("xl/worksheets/sheet1.xml", os.urandom(40_000).hex())
+    put(os.path.join(desk, "budget 2026.xlsx"), xb.getvalue())
     put(os.path.join(docs, "tax return.pdf"), b"%PDF-1.4\n" + os.urandom(120_000) + b"\n%%EOF\n")
     zb = io.BytesIO()
     with zipfile.ZipFile(zb, "w") as z:
@@ -110,8 +115,6 @@ def main():
 
     time.sleep(2)
     step("files written")
-    # 1) Shift+Delete
-    os.remove(os.path.join(desk, "budget 2026.xlsx"))
     # 2) Delete to Recycle Bin, then empty the Recycle Bin
     rb_ok = send_to_recycle_bin(os.path.join(desk, "Holiday photo.jpg"))
     # 3) Delete a whole folder to the Recycle Bin
@@ -119,6 +122,8 @@ def main():
     step(f"recycle bin delete: {rb_ok}")
     print("empty:", empty_recycle_bin(), flush=True)
     step("recycle bin emptied")
+    # 1) Shift+Delete
+    os.remove(os.path.join(desk, "budget 2026.xlsx"))
     subprocess.run(["cmd", "/c", f"dir /a /s {ROOT}$Recycle.Bin"], capture_output=False)
 
     print("\n--- retriva list ---")
@@ -149,8 +154,11 @@ def main():
         sc.run()
         step(f"scan of {kind} finished; read errors: {sc.read_errors[:3]}")
         print(f"\n--- {kind}: {len(s.found)} found, error={sc.error!r}")
-        for f in s.found[:40]:
-            print(f"   {f.origin:15} {f.quality:9} {f.size:>8}  {f.full_path}")
+        with BlockSource(f"\\\\.\\{L}:") as dbg:
+            for f in s.found[:40]:
+                head = dbg.read(f.extents[0][0], 8).hex() if f.extents else "-"
+                print(f"   {f.origin:15} {f.quality:9} {f.size:>8}  {f.full_path}  "
+                      f"src={f.src or '-'} ext={f.extents[:2]} head={head}")
         out = os.path.join(TMP, "out-" + kind.split()[0])
         r = recover_files([f for f in s.found if f.origin != "carved" or kind == "drive R:"],
                           target.raw_path, out)
