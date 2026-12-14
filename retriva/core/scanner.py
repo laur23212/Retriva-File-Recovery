@@ -300,10 +300,7 @@ class Scanner(threading.Thread):
                 prev_src = self.src
                 try:
                     with BlockSource(v.raw_path) as self.src:
-                        before = len(self.s.found)
-                        self.s.found.extend(found)
-                        self._check_erased()
-                        del self.s.found[before:]
+                        self._check_erased(found)        # only this drive's files
                 finally:
                     self.src = prev_src
                 for f in found:
@@ -444,13 +441,16 @@ class Scanner(threading.Thread):
             for f in found:
                 self.emit(f)
 
-    def _check_erased(self, limit=40000):
+    def _check_erased(self, files=None, limit=40000):
         """SSDs erase deleted data (TRIM) - often within seconds. A file whose
         data now reads back as zeros cannot be recovered by any tool; mark it
         instead of handing the user empty files."""
         from .models import Q_ERASED
-        todo = [f for f in self.s.found if f.extents and f.is_deleted and f.origin != "trash"
-                and f.size >= 512 and f.quality != Q_ERASED][:limit]
+        pool = self.s.found if files is None else files
+        own = self.s.target.raw_path
+        todo = [f for f in pool if f.extents and f.is_deleted and f.origin != "trash"
+                and f.size >= 512 and f.quality != Q_ERASED
+                and (files is not None or not f.src or f.src == own)][:limit]
         if todo:
             self.ctl.status = "Checking which deleted files still have their data"
         erased = 0

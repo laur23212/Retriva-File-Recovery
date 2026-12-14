@@ -166,10 +166,14 @@ def main():
         for rt, _, fs in os.walk(out):
             for fn in fs:
                 got[sha(open(os.path.join(rt, fn), "rb").read())] = os.path.join(rt, fn)
-        want = expected if kind != "Desktop folder" else {
-            k: v for k, v in expected.items() if k.startswith(desk)}
+        want = {k: v for k, v in expected.items()
+                if (kind != "Desktop folder" or k.startswith(desk))
+                and (kind != "Recycle Bin" or "budget" not in k)}   # Shift+Delete skips the bin
+        wrong = [f.full_path for f in s.found if f.quality == "Erased"]
+        if wrong:
+            print("   WRONGLY MARKED ERASED:", wrong)
         ok = [k for k, v in want.items() if sha(v) in got]
-        results[kind] = (len(ok), len(want), sc.error)
+        results[kind] = (len(ok), len(want), sc.error or ("erased-flag" if wrong else ""))
         print(f"   recovered byte-identical: {len(ok)}/{len(want)}; failed writes: {r.failed[:3]}")
         names = {f.name for f in s.found}
         print("   original names found:", sorted(n for n in names if not n.startswith(("JPG_", "PDF_", "ZIP_", "DOCX_")))[:20])
