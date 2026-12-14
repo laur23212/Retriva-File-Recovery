@@ -32,7 +32,8 @@ TEXT_EXTS = {"txt", "csv", "md", "json", "xml", "html", "htm", "log", "ini", "cf
 MEDIA_EXTS = {"mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "mp3", "wav", "m4a", "ogg",
               "opus", "flac", "aac", "3gp", "ts", "mts", "mpg", "flv", "wma"}
 ORIGIN_LABEL = {"trash": "Still in the Recycle Bin / Trash",
-                ORIGIN_EMPTIED: "Deleted from the Recycle Bin", "filesystem": "File system record",
+                ORIGIN_EMPTIED: "Deleted from the Recycle Bin",
+                "restore-point": "Windows restore point (intact copy)", "filesystem": "File system record",
                 "carved": "Deep scan (no original name)", "lost-partition": "Lost partition"}
 QUALITY_COLOR = {Q_EXCELLENT: "ok", Q_GOOD: "accent", Q_POOR: "warn", Q_ERASED: "bad"}
 
@@ -1466,7 +1467,8 @@ class ResultsPage(QWidget):
             a.triggered.connect(lambda _=False, k=key: self._set_filter("date", k))
         m.addSection("Found by")
         for key, text in (("trash", "Recycle Bin / Trash"), ("filesystem", "File system (with names)"),
-                          ("carved", "Deep scan (raw)"), ("lost-partition", "Lost partitions")):
+                          ("carved", "Deep scan (raw)"), ("lost-partition", "Lost partitions"),
+                          ("restore-point", "Windows restore points")):
             a = m.addAction(text)
             a.setCheckable(True)
             a.setChecked(key in self.filters["origins"])

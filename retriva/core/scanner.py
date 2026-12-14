@@ -409,7 +409,40 @@ class Scanner(threading.Thread):
             self.ctl.status = "No readable file system found - running deep scan"
         self._read_photo_dates()
         self._check_erased()
+        self._phase_restore_points()
         self.flush()
+
+    def _phase_restore_points(self):
+        """Windows: copies of deleted files kept in restore points (shadow copies).
+        This is often the only way to get files back from an SSD."""
+        import sys
+        t = self.s.target
+        if sys.platform != "win32" or t.media_only or not (len(t.mount) >= 2 and t.mount[1] == ":"):
+            return
+        from .models import Q_ERASED
+        from .shadow import deleted_from_shadows
+        if t.kind == "folder" and t.folder:
+            folders = [t.folder]
+        elif t.kind == "volume":
+            users = os.path.join(t.mount[:2] + "\\", "Users")
+            folders = [users] if os.path.isdir(users) else []
+        else:
+            folders = []
+        for folder in folders:
+            self.ctl.status = "Looking for deleted files in Windows restore points"
+            try:
+                found = deleted_from_shadows(folder, self.ctl, self.next_id)
+            except StopScan:
+                raise
+            except Exception as e:
+                self.ctl.status = f"Restore points not readable: {e}"
+                continue
+            have = {f.full_path.lower() for f in found}
+            for f in self.s.found:
+                if f.quality == Q_ERASED and f.full_path.lower() in have:
+                    f.note = "Erased on the drive - an intact copy from a restore point is listed too"
+            for f in found:
+                self.emit(f)
 
     def _check_erased(self, limit=40000):
         """SSDs erase deleted data (TRIM) - often within seconds. A file whose
