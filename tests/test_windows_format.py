@@ -15,7 +15,7 @@ from retriva.core.scanner import ScanSession, ScanTarget, Scanner  # noqa: E402
 
 TMP = tempfile.mkdtemp()
 VHD = os.path.join(TMP, "fmt.vhd")
-ROOT = "R:\\"
+ROOT = "T:\\"
 
 
 def diskpart(script):
@@ -26,7 +26,7 @@ def diskpart(script):
 
 
 def fmt(fs):
-    r = subprocess.run(["format", "R:", f"/FS:{fs}", "/Q", "/Y", "/V:TEST"], capture_output=True,
+    r = subprocess.run(["format", "T:", f"/FS:{fs}", "/Q", "/Y", "/V:TEST"], capture_output=True,
                        text=True, shell=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -51,7 +51,7 @@ def fill():
 
 
 def scan():
-    s = ScanSession(ScanTarget(kind="volume", title="R", raw_path="\\\\.\\R:", mount=ROOT))
+    s = ScanSession(ScanTarget(kind="volume", title="R", raw_path="\\\\.\\T:", mount=ROOT))
     sc = Scanner(s, on_found=lambda b: None, on_done=lambda s: None)
     sc.run()
     assert not sc.error, sc.error
@@ -64,20 +64,20 @@ def main():
     for f in ("NTFS", "ReFS"):
         subprocess.run(["fsutil", "behavior", "set", "DisableDeleteNotify", f, "1"], capture_output=True)
     diskpart(f'create vdisk file="{VHD}" maximum=600 type=fixed\nselect vdisk file="{VHD}"\n'
-             "attach vdisk\ncreate partition primary\nassign letter=R\n")
+             "attach vdisk\ncreate partition primary\nassign letter=T\n")
     ok = True
     try:
         for before, after in (("NTFS", "NTFS"), ("FAT32", "FAT32"), ("exFAT", "exFAT"),
                               ("NTFS", "exFAT"), ("FAT32", "NTFS"), ("exFAT", "FAT32")):
             fmt(before)
             files = fill()
-            subprocess.run(["powershell", "-Command", "Write-VolumeCache R"], capture_output=True)
+            subprocess.run(["powershell", "-Command", "Write-VolumeCache T"], capture_output=True)
             fmt(after)
             assert not os.path.exists(ROOT + "DCIM"), "drive should look empty"
             s = scan()
             out = os.path.join(TMP, "out")
             shutil.rmtree(out, ignore_errors=True)
-            recover_files([f for f in s.found if f.quality not in ("Poor", "Erased")], "\\\\.\\R:", out)
+            recover_files([f for f in s.found if f.quality not in ("Poor", "Erased")], "\\\\.\\T:", out)
             by_hash, named = set(), 0
             for b, _, fs in os.walk(out):
                 for f in fs:
