@@ -28,6 +28,27 @@ for _cat, _exts in {
         EXT_CATEGORY[_e] = _cat
 
 
+# What the user ticks on and off in the results. System and temporary files start hidden:
+# a deleted-file scan of a Windows drive finds thousands of them.
+GROUPS = ["Photo", "Video", "Audio", "Document", "Archive", "Email", "Database",
+          "Program", "Temporary", "Other"]
+HIDDEN_BY_DEFAULT = ["Program", "Temporary"]
+SYSTEM_EXTS = set("cat mui drv ocx cpl manifest inf pnf efi pdb lib pyc pyd class node nls "
+                  "wasm ko rom ttf otf fon woff woff2 winmd xbf pri mof bin2 so".split())
+TEMP_EXTS = set("tmp temp log etl pf cache dmp crdownload part partial chk gid old evtx regtrans-ms "
+                "blf log1 log2 jfm lock swp journal db-wal db-shm sqlite-wal sqlite-shm "
+                "automaticdestinations-ms customdestinations-ms".split())
+
+
+def group_for(name: str) -> str:
+    ext = os.path.splitext(name)[1].lower().lstrip(".")
+    if ext in TEMP_EXTS or name.startswith("~"):
+        return "Temporary"
+    if ext in SYSTEM_EXTS:
+        return "Program"
+    return EXT_CATEGORY.get(ext, "Other")
+
+
 def category_for(name: str) -> str:
     ext = os.path.splitext(name)[1].lower().lstrip(".")
     return EXT_CATEGORY.get(ext, "Other")
@@ -40,6 +61,8 @@ ORIGIN_EMPTIED = "recycle-emptied"   # deleted from the Recycle Bin (emptied / r
 ORIGIN_FS = "filesystem"      # deleted entry found in file system metadata
 ORIGIN_CARVED = "carved"      # found by signature (deep scan); no name/path
 ORIGIN_LOST_PART = "lost-partition"
+ORIGIN_LEFTOVER = "leftover"  # old record from before a format / damage; has its name
+ORIGIN_PHONE = "phone"        # still readable on a connected phone
 
 # recoverability estimate
 Q_EXCELLENT, Q_GOOD, Q_POOR, Q_UNKNOWN = "Excellent", "Good", "Poor", "Unknown"
@@ -67,6 +90,7 @@ class FoundFile:
     is_deleted: bool = True
     note: str = ""
     src: str = ""                   # raw device to read from, if not the scan target
+    remote: str = ""                # path on a connected phone (see phones.py)
 
     @property
     def ext(self) -> str:
@@ -75,6 +99,10 @@ class FoundFile:
     @property
     def category(self) -> str:
         return category_for(self.name)
+
+    @property
+    def group(self) -> str:
+        return group_for(self.name)
 
     @property
     def full_path(self) -> str:
@@ -89,7 +117,7 @@ class FoundFile:
     def to_json(self) -> dict:
         d = {k: getattr(self, k) for k in (
             "id", "name", "path", "size", "origin", "local_path", "mtime", "ctime",
-            "deleted_time", "captured", "camera", "quality", "is_deleted", "note", "src")}
+            "deleted_time", "captured", "camera", "quality", "is_deleted", "note", "src", "remote")}
         d["extents"] = self.extents
         if self.resident is not None:
             d["resident"] = base64.b64encode(self.resident).decode()
@@ -113,6 +141,10 @@ def iter_file_data(f: FoundFile, source, chunk: int = 4 << 20,
     remaining = f.size if limit is None else min(f.size, limit)
     if f.resident is not None:
         yield f.resident[:remaining]
+        return
+    if f.remote:
+        from .phones import read_remote
+        yield from read_remote(f.remote, remaining, chunk)
         return
     if f.local_path:
         with open(f.local_path, "rb") as fh:

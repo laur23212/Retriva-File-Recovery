@@ -104,6 +104,9 @@ class Settings:
     # Recovery
     keep_folder_structure: bool = True
     last_recover_dir: str = ""
+    repair_after_recovery: bool = False
+    # Results: file groups that are switched off (see GROUPS in core/models.py)
+    hidden_groups: list[str] = field(default_factory=lambda: ["Program", "Temporary"])
 
     _lock = threading.Lock()
 

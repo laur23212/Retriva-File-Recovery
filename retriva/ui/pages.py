@@ -7,14 +7,14 @@ import time
 
 from PySide6.QtCore import QThread, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QMessageBox, QProgressBar, QRadioButton, QScrollArea,
                                QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__
 from ..config import GITHUB_REPO, sessions_dir, settings
-from ..core import devices, imaging, repair
+from ..core import devices, imaging, phones, repair
 from ..core.scanner import ScanSession, ScanTarget
 from ..core.signatures import SIGNATURES
 from . import theme
@@ -51,6 +51,60 @@ class _DeviceLoader(QThread):
 
     def run(self):
         self.loaded.emit(devices.list_devices())
+
+
+class _PhoneLoader(QThread):
+    loaded = Signal(list)
+
+    def run(self):
+        self.loaded.emit(phones.list_phones())
+
+
+PHONE_HELP = """<p>A phone connected by cable does not give a computer access to its storage the way a
+USB stick does. Current phones also encrypt every file, and deleting a photo destroys its key.
+<b>No computer program can undelete those files</b>, whatever it promises.</p>
+<p><b>What Retriva can get from the phone itself</b><br>
+Files still in its trash, hidden “trashed” files and small preview copies of photos.</p>
+<p><b>If the photos were on the phone's SD card</b><br>
+Turn the phone off, put the card in a card reader and scan it as a drive. That is a full scan
+that finds deleted and formatted files too.</p>
+<p><b>Connecting an Android phone</b><br>
+1. Unlock it and connect the cable.<br>
+2. In its USB notification choose <i>File transfer</i>.<br>
+3. Press refresh in Retriva.<br>
+If it is not listed, turn on <i>USB debugging</i> in Developer options (needs Google's free
+<i>adb</i> tool on this computer).</p>
+<p><b>iPhone:</b> not supported. Look in Photos › Recently Deleted and on iCloud.</p>
+<p>Also check the trash of Google Photos, Samsung Cloud, OneDrive or similar.</p>"""
+
+VITA_HELP = """<p>The Vita has to show up as a drive. That needs a Vita that runs <b>VitaShell</b>
+(homebrew). Sony's Content Manager only copies existing files, so it can't be used to find deleted
+ones.</p>
+<p><b>With VitaShell</b><br>
+1. Open VitaShell and press <i>Start</i>. Set <i>USB device</i> to the memory card or SD2Vita, and
+<i>SELECT button</i> to USB.<br>
+2. Connect the cable and press <i>Select</i>.<br>
+3. Don't format the card if Windows offers it. Press refresh in Retriva.<br>
+4. Scan the card under <i>External Drives</i>. Photos and videos were in <i>picture</i> and
+<i>video</i>.</p>
+<p><b>With an SD2Vita adapter</b> you can also put the microSD card straight in a card reader.</p>
+<p>Stop using the Vita until you are done, so nothing gets overwritten.</p>"""
+
+
+def show_help(parent, title, html):
+    d = QDialog(parent)
+    d.setWindowTitle(title)
+    d.setMinimumWidth(540)
+    lay = QVBoxLayout(d)
+    lay.setContentsMargins(26, 22, 26, 20)
+    lay.addWidget(label(title, "H1"))
+    t = label(html, "", wrap=True)
+    t.setTextFormat(Qt.RichText)
+    lay.addWidget(t)
+    b = button("Close", "Primary")
+    b.clicked.connect(d.accept)
+    lay.addWidget(b, 0, Qt.AlignRight)
+    d.exec()
 
 
 def volume_target(v: devices.Device, media_only=False) -> ScanTarget:
@@ -122,7 +176,12 @@ class HomePage(QWidget):
         lay.addLayout(self.sections)
         self.loading = label("Looking for drives…", "Muted")
         lay.addWidget(self.loading)
+        self.phone_loader = None
         if not media_only:
+            lay.addWidget(section("Phones & Devices"))
+            self.phone_box, self.phone_flow = flow_box()
+            lay.addWidget(self.phone_box)
+            self._show_phones([])
             lay.addWidget(section("Quick Access"))
             qw, ql = flow_box()
             cards = [
@@ -152,6 +211,32 @@ class HomePage(QWidget):
         self.loader = _DeviceLoader()
         self.loader.loaded.connect(self._show_devices)
         self.loader.start()
+        if not self.media_only and not (self.phone_loader and self.phone_loader.isRunning()):
+            self.phone_loader = _PhoneLoader()
+            self.phone_loader.loaded.connect(self._show_phones)
+            self.phone_loader.start()
+
+    def _show_phones(self, found):
+        self.phone_flow.clear()
+        for ph in found:
+            ready = ph.state == phones.READY
+            c = QuickCard(ph.name, "Trash, hidden files and preview copies" if ready else ph.hint,
+                          "cellphone" if ready else "cellphone-lock")
+            if ready:
+                c.clicked.connect(lambda p=ph: self.scan.emit(ScanTarget(
+                    kind="phone", title=p.name, raw_path=p.id, deep=False), None))
+            else:
+                c.clicked.connect(self.refresh)
+                c.pill.setText("Retry")
+            self.phone_flow.addWidget(c)
+        for title, sub, icon, html in (
+                ("Phone", "What can be recovered, and how to connect", "cellphone-information", PHONE_HELP),
+                ("PS Vita", "How to scan its memory card", "sony-playstation", VITA_HELP)):
+            c = QuickCard(title, sub, icon)
+            c.pill.setText("Guide")
+            c.clicked.connect(lambda t=title, h=html: show_help(self, t, h))
+            self.phone_flow.addWidget(c)
+        self.phone_box.updateGeometry()
 
     def _clear_sections(self):
         while self.sections.count():

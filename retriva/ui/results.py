@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 
-from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRect, QRunnable, QSize, Qt,
+from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QPoint, QRect, QRunnable, QSize, Qt,
                             QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QDesktopServices, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QFileDialog,
@@ -18,23 +18,33 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
 from ..config import settings
 from ..core import devices
 from ..core.blockio import BlockSource
-from ..core.models import (CATEGORIES, ORIGIN_EMPTIED, ORIGIN_TRASH, Q_ERASED, Q_EXCELLENT, Q_GOOD, Q_POOR, FoundFile,
+from ..core.models import (CATEGORIES, GROUPS, ORIGIN_EMPTIED, ORIGIN_TRASH, Q_ERASED, Q_EXCELLENT, Q_GOOD, Q_POOR, FoundFile,
                            iter_file_data, read_head)
 from ..core.recovery import open_folder, recover_files
+from ..core.repair import VIDEO_CHECK, ffmpeg_path, repair_recovered, video_frame
 from ..core.scanner import ScanSession, Scanner
 from ..core.search import matches, parse
 from . import theme
-from .widgets import button, fmt_time, human_size, label
+from .widgets import FlowLayout, button, fmt_time, human_size, label
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "ico"}
 TEXT_EXTS = {"txt", "csv", "md", "json", "xml", "html", "htm", "log", "ini", "cfg", "py", "js",
              "css", "rtf", "srt", "yaml", "yml", "sh", "bat", "ps1"}
+CHECKED_EXTS = {"jpg", "jpeg", "png", "gif", "bmp"}     # formats Qt can always decode
 MEDIA_EXTS = {"mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "mp3", "wav", "m4a", "ogg",
               "opus", "flac", "aac", "3gp", "ts", "mts", "mpg", "flv", "wma"}
 ORIGIN_LABEL = {"trash": "Still in the Recycle Bin / Trash",
                 ORIGIN_EMPTIED: "Deleted from the Recycle Bin",
                 "restore-point": "Windows restore point (intact copy)", "filesystem": "File system record",
-                "carved": "Deep scan (no original name)", "lost-partition": "Lost partition"}
+                "carved": "Deep scan (no original name)", "lost-partition": "Lost partition",
+                "leftover": "Old file record (from before a format or damage)",
+                "phone": "Phone (trash or hidden copy)"}
+VIDEO_EXTS = {e.lstrip(".") for e in VIDEO_CHECK} | {"ts"}
+VIDEO_HEAD = 96 << 20             # preview data read from larger videos
+GROUP_LABEL = {"Photo": "Photos", "Video": "Videos", "Audio": "Audio", "Document": "Documents",
+               "Archive": "Archives", "Email": "Email", "Database": "Databases",
+               "Program": "Programs && system", "Temporary": "Temporary", "Other": "Other"}
+BAD_QUALITY = (Q_POOR, Q_ERASED)
 QUALITY_COLOR = {Q_EXCELLENT: "ok", Q_GOOD: "accent", Q_POOR: "warn", Q_ERASED: "bad"}
 
 
@@ -84,11 +94,13 @@ class FilesModel(QAbstractTableModel):
         self.cur = ""                              # current folder in browse mode
         self._rec: dict[str, list[FoundFile]] = {}
         self.dirty = False
+        self.recovered: dict[int, str] = {}        # file id -> saved copy, this session
 
     def clear(self):
         self.beginResetModel()
         self.all, self.view, self.checked, self.thumbs = [], [], set(), {}
         self.dir_files, self.dir_children, self._rec = {}, {}, {}
+        self.recovered = {}
         self.cur = ""
         self.endResetModel()
 
@@ -104,6 +116,14 @@ class FilesModel(QAbstractTableModel):
                     break
                 ch.add(k)
                 k = parent
+
+    def reindex(self):
+        """Files were given their real name and folder after they had been listed."""
+        self.dir_files, self.dir_children = {}, {}
+        self._index(self.all)
+        if self.cur and self.cur not in self.dir_files and self.cur not in self.dir_children:
+            self.cur = ""
+        self.refilter()
 
     def rec_files(self, key: str) -> list[FoundFile]:
         """All files under folder ``key`` that pass the current filters."""
@@ -192,12 +212,14 @@ class FilesModel(QAbstractTableModel):
             if col == 4:
                 return tree_path(f)
             if col == 5:
-                return f.quality
+                return "✓ Recovered" if f.id in self.recovered else f.quality
         elif role == Qt.CheckStateRole and col == 0:
             return Qt.Checked if f.id in self.checked else Qt.Unchecked
         elif role == Qt.DecorationRole and col == 0:
             return theme.cat_icon(f.category)
         elif role == Qt.ForegroundRole and col == 5:
+            if f.id in self.recovered:
+                return QColor(theme.c("ok"))
             return QColor(theme.c(QUALITY_COLOR.get(f.quality, "muted")))
         elif role == Qt.ForegroundRole and col == 0 and f.quality == Q_ERASED:
             return QColor(theme.c("faint"))
@@ -321,6 +343,7 @@ def folder_icon(key: str = "", size=None):
     special = {"/Deleted from Recycle Bin": ("delete-restore", "accent"),
                "/Still in Recycle Bin": ("delete-outline", "muted"),
                "/Lost Files (deep scan)": ("magnify-scan", "accent"),
+               "/Before format or damage": ("folder-clock-outline", "accent"),
                "/$Lost Files": ("folder-alert", "warn")}
     name, col = special.get(key, ("folder", None))
     ck = (name, col, theme.current())
@@ -332,6 +355,7 @@ def folder_icon(key: str = "", size=None):
 # ============================================================ thumbnails
 class _ThumbSignals(QObject):
     done = Signal(int, QImage)
+    failed = Signal(int)            # the data is really damaged, not just an unknown format
 
 
 class ThumbJob(QRunnable):
@@ -343,21 +367,40 @@ class ThumbJob(QRunnable):
         try:
             path = self.f.src or self.src_path
             src = BlockSource(path) if self.f.extents and path else None
+            video = self.f.ext in VIDEO_EXTS
+            limit = min(self.f.size, VIDEO_HEAD if video else 60 << 20)
             try:
-                data = read_head(self.f, src, min(self.f.size, 40 << 20))
+                data = self._frame(src, limit) if video else read_head(self.f, src, limit)
             finally:
                 if src:
                     src.close()
             img = QImage()
-            if img.loadFromData(data):
+            if data is None or not img.loadFromData(data):
+                if limit == self.f.size and (self.f.ext in CHECKED_EXTS or
+                                             video and ffmpeg_path()):
+                    self.sig.failed.emit(self.f.id)
+            else:
                 img = img.scaled(220, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 self.sig.done.emit(self.f.id, img)
         except Exception:
             pass
 
+    def _frame(self, src, limit):
+        """Copy the start of a video to a temporary file and take one frame from it."""
+        fd, path = tempfile.mkstemp(suffix="." + self.f.ext, prefix="retriva-thumb-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                for chunk in iter_file_data(self.f, src, limit=limit):
+                    fh.write(chunk)
+            return video_frame(path)
+        finally:
+            os.remove(path)
+
 
 class GridDelegate(QStyledItemDelegate):
     CELL = QSize(168, 178)
+    BIG = QSize(232, 226)
+    gallery = False
 
     def __init__(self, model, request_thumb):
         super().__init__()
@@ -365,7 +408,7 @@ class GridDelegate(QStyledItemDelegate):
         self.request_thumb = request_thumb
 
     def sizeHint(self, opt, idx):
-        return self.CELL
+        return self.BIG if self.gallery else self.CELL
 
     def paint(self, p: QPainter, opt, idx):
         f: FoundFile = idx.data(FilesModel.FileRole)
@@ -390,18 +433,27 @@ class GridDelegate(QStyledItemDelegate):
             p.restore()
             return
         pm = idx.data(FilesModel.ThumbRole)
-        if pm is None and f.ext in IMAGE_EXTS:
+        if pm is None and (f.ext in IMAGE_EXTS or f.ext in VIDEO_EXTS):
             self.request_thumb(f)
         if pm is not None:
             spm = pm.scaled(img_r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
             x = img_r.x() + (img_r.width() - spm.width()) // 2
             y = img_r.y() + (img_r.height() - spm.height()) // 2
             p.drawPixmap(x, y, spm)
+            if f.category == "Video":                 # play mark
+                c = img_r.center()
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0, 0, 0, 150))
+                p.drawEllipse(c, 19, 19)
+                p.setBrush(QColor("white"))
+                p.drawPolygon([QPoint(c.x() - 6, c.y() - 9), QPoint(c.x() - 6, c.y() + 9),
+                               QPoint(c.x() + 10, c.y())])
         else:
             ic = theme.cat_icon(f.category).pixmap(56, 56)
             p.drawPixmap(img_r.center().x() - 28, img_r.center().y() - 28, ic)
         self._check(p, r, f.id in self.model.checked)
-        self._texts(p, r, f.name, human_size(f.size))
+        self._texts(p, r, f.name, ("✓ Recovered · " if f.id in self.model.recovered else "") +
+                    human_size(f.size))
         p.restore()
 
     def _check(self, p, r, checked, partial=False):
@@ -646,16 +698,25 @@ class Bridge(QObject):
 class RecoverWorker(QThread):
     progress = Signal(int, int, str)
     finished_ok = Signal(object)
+    stage = Signal(str)
 
     def __init__(self, files, raw, dest, keep):
         super().__init__()
         self.files, self.raw, self.dest, self.keep = files, raw, dest, keep
         self.cancel = False
+        self.repair = settings().repair_after_recovery
 
     def run(self):
         r = recover_files(self.files, self.raw, self.dest, self.keep,
                           progress=lambda d, t, n: self.progress.emit(int(d / max(t, 1) * 1000), 0, n),
                           cancelled=lambda: self.cancel)
+        r.repair = None
+        if self.repair and r.saved and not self.cancel:
+            self.stage.emit("Checking photos and videos")
+            r.repair = repair_recovered(
+                [p for _, p in r.saved], os.path.join(self.dest, "Repaired copies"),
+                progress=lambda i, n, name: self.progress.emit(int(i * 1000 / max(n, 1)), 0, name),
+                cancelled=lambda: self.cancel)
         self.finished_ok.emit(r)
 
 
@@ -675,6 +736,11 @@ class RecoverDialog(QDialog):
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         lay.addWidget(self.bar)
+        self.saved = []
+        self.chk_repair = QCheckBox("Also check photos and videos, and repair damaged ones (as copies)")
+        self.chk_repair.setChecked(settings().repair_after_recovery)
+        self.chk_repair.toggled.connect(self._set_repair)
+        lay.addWidget(self.chk_repair)
         row = QHBoxLayout()
         row.addStretch()
         self.btn_open = button("Open folder", "Primary", "folder-open-outline")
@@ -688,7 +754,18 @@ class RecoverDialog(QDialog):
         self.w = RecoverWorker(files, raw, dest, keep)
         self.w.progress.connect(lambda v, _, n: (self.bar.setValue(v), self.cur.setText(n)))
         self.w.finished_ok.connect(self._done)
+        self.w.stage.connect(self._stage)
         self.w.start()
+
+    def _set_repair(self, on):
+        self.w.repair = on
+        st = settings()
+        st.repair_after_recovery = on
+        st.save()
+
+    def _stage(self, text):
+        self.title.setText(text)
+        self.chk_repair.setEnabled(False)
 
     def _cancel(self):
         if self.w.isRunning():
@@ -697,6 +774,8 @@ class RecoverDialog(QDialog):
             self.accept()
 
     def _done(self, r):
+        self.saved = r.saved
+        self.chk_repair.hide()
         self.bar.setValue(1000)
         if r.cancelled:
             self.title.setText(f"Recovery cancelled - {r.ok:,} files saved")
@@ -706,6 +785,12 @@ class RecoverDialog(QDialog):
         if r.failed:
             msg += f"\n{len(r.failed)} files could not be written: " + "; ".join(
                 f"{p} ({e})" for p, e in r.failed[:3])
+        if r.repair is not None:
+            rp = r.repair
+            msg += f"\nChecked {rp['checked']:,} photos and videos: "
+            msg += ("no damage found" if not rp["damaged"] else
+                    f"{rp['damaged']:,} damaged, {len(rp['repaired']):,} repaired copies saved in "
+                    "“Repaired copies”")
         self.cur.setText(msg)
         self.cur.setWordWrap(True)
         self.btn.setText("Close")
@@ -737,10 +822,16 @@ class ResultsPage(QWidget):
         self.pool.setMaxThreadCount(2)
         self.thumb_sig = _ThumbSignals()
         self.thumb_sig.done.connect(self._thumb_done)
+        self.thumb_sig.failed.connect(self._thumb_failed)
+        self.refresh_timer = QTimer(self)               # damaged previews drop out in batches
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.timeout.connect(self._filters_changed)
         self._thumb_pending: set[int] = set()
         self.tree_dirty = False
         self.node_filter = None
-        self.filters = {"cats": set(), "size": None, "date": None, "origins": set(), "quality": None}
+        self.filters = self._no_filters()
+        self.hidden_groups = set(settings().hidden_groups)
+        self.hidden_exts: set[str] = set()
         self._build()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -786,13 +877,22 @@ class ResultsPage(QWidget):
         self.btn_grid.setIcon(theme.icon("view-grid-outline"))
         self.btn_grid.setCheckable(True)
         self.btn_grid.setToolTip("Thumbnail view")
+        self.btn_gallery = QToolButton()
+        self.btn_gallery.setIcon(theme.icon("image-multiple-outline"))
+        self.btn_gallery.setText(" Gallery")
+        self.btn_gallery.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_gallery.setCheckable(True)
+        self.btn_gallery.setToolTip("Previews of all recoverable photos and videos")
         g = QButtonGroup(self)
         g.addButton(self.btn_list)
         g.addButton(self.btn_grid)
-        self.btn_list.clicked.connect(lambda: self.views.setCurrentIndex(0))
-        self.btn_grid.clicked.connect(lambda: self.views.setCurrentIndex(1))
+        g.addButton(self.btn_gallery)
+        self.btn_list.clicked.connect(lambda: self._set_view("list"))
+        self.btn_grid.clicked.connect(lambda: self._set_view("grid"))
+        self.btn_gallery.clicked.connect(lambda: self._set_view("gallery"))
         sl.addWidget(self.btn_list)
         sl.addWidget(self.btn_grid)
+        sl.addWidget(self.btn_gallery)
         top.addWidget(seg)
         self.btn_filter = button("Filter", "", "filter-variant")
         self.btn_filter.clicked.connect(self._filter_menu)
@@ -816,6 +916,36 @@ class ResultsPage(QWidget):
         self.query_hint.hide()
         root.addWidget(self.query_hint)
 
+        # which files to show: types, damaged ones, recovered in this session
+        tw = QWidget()
+        chips = FlowLayout(tw, spacing=8)
+        self.chips: dict[str, QCheckBox] = {}
+
+        def chip(text, on, slot, tip=""):
+            c = QCheckBox(text)
+            c.setObjectName("TypeChip")
+            c.setChecked(on)
+            c.setToolTip(tip)
+            c.toggled.connect(slot)
+            chips.addWidget(c)
+            return c
+        for grp in GROUPS:
+            self.chips[grp] = chip(GROUP_LABEL[grp], grp not in self.hidden_groups,
+                                   lambda on, k=grp: self._toggle_group(k, on))
+        self.btn_all = button("Tick all", "Link")
+        self.btn_all.clicked.connect(self._all_groups)
+        chips.addWidget(self.btn_all)
+        self.chk_damaged = chip("Damaged files too", False, lambda _: self._filters_changed(),
+                                "Also list files that were partly or fully overwritten. "
+                                "They usually can't be opened.")
+        self.chk_recovered = chip("Recovered now", False, lambda _: self._filters_changed(),
+                                  "Only the files you have recovered in this session")
+        self.chk_recovered.hide()
+        wrap = QHBoxLayout()
+        wrap.setContentsMargins(20, 0, 20, 10)
+        wrap.addWidget(tw)
+        root.addLayout(wrap)
+
         # body
         split = QSplitter()
         split.setContentsMargins(16, 0, 16, 0)
@@ -836,6 +966,7 @@ class ResultsPage(QWidget):
         self.tabs.currentChanged.connect(lambda _: self._tree_selected())
         ll.addWidget(self.tabs)
         left.setMinimumWidth(160)
+        self.left = left
         split.addWidget(left)
         # center
         center = QFrame()
@@ -897,7 +1028,7 @@ class ResultsPage(QWidget):
         self.views.addWidget(self.table)
         self.views.addWidget(self.grid)
         cl.addWidget(self.views)
-        self.no_match = label("No files match the current search or filters.", "Muted")
+        self.no_match = label("No files match the current search or filters.", "Muted", wrap=True)
         self.no_match.setAlignment(Qt.AlignCenter)
         self.no_match.hide()
         cl.addWidget(self.no_match)
@@ -983,14 +1114,17 @@ class ResultsPage(QWidget):
         self.device = device
         self._close_source()
         self.model.clear()
+        self.chk_recovered.setChecked(False)
+        self.hidden_exts.clear()
         self.model.browse = True
         self.node_filter = None
         self.tabs.setCurrentIndex(0)
         self._thumb_pending.clear()
         self.search.clear()
+        self._apply_filters()                 # hidden file types apply from the first result
         t = session.target
         icon = {"trash": "delete-restore", "folder": "folder-search-outline", "image": "disc",
-                "disk": "harddisk-plus"}.get(t.kind, "harddisk")
+                "disk": "harddisk-plus", "phone": "cellphone"}.get(t.kind, "harddisk")
         self.loc_icon.setPixmap(theme.icon(icon, theme.c("accent")).pixmap(22, 22))
         self.scan_title = t.title + ("  ·  Photos & videos" if t.media_only else "")
         self._update_crumbs()
@@ -1050,6 +1184,8 @@ class ResultsPage(QWidget):
 
     def _on_done(self, session):
         self.timer.stop()
+        if self.scanner and self.scanner.renamed:
+            self.model.reindex()
         self._refresh_view_if_dirty()
         self._rebuild_trees()
         self._finished_ui()
@@ -1064,7 +1200,9 @@ class ResultsPage(QWidget):
         self.btn_pause.hide()
         self.btn_stop.hide()
         self.progress.hide()
-        total = sum(f.size for f in self.model.all)
+        ok = self._base_pred()
+        shown = [f for f in self.model.all if ok(f)]
+        total = sum(f.size for f in shown)
         stopped = s.phase in ("stopped", "deep", "quick", "lost") and s.phase != "done"
         if self.scanner and self.scanner.error:
             self.state_icon.setPixmap(theme.icon("alert-circle", theme.c("bad")).pixmap(34, 34))
@@ -1075,11 +1213,17 @@ class ResultsPage(QWidget):
         else:
             self.state_icon.setPixmap(theme.icon("check-circle", theme.c("ok")).pixmap(34, 34))
             head = "Scan completed"
-        self.state_lbl.setText(f"{head} · Files found: <span style='color:{theme.c('accent')}'>"
-                               f"{len(self.model.all):,}</span> "
+        self.state_lbl.setText(f"{head} · Recoverable files: <span style='color:{theme.c('accent')}'>"
+                               f"{len(shown):,}</span> "
                                f"<span style='color:{theme.c('muted')};font-weight:400'>({human_size(total)})</span>")
         mins, secs = divmod(int(s.elapsed), 60)
         extra = f"Took {mins}m {secs:02d}s"
+        off = sum(1 for f in self.model.all if f.group in self.hidden_groups
+                  and f.quality not in BAD_QUALITY)
+        if off:
+            extra += f" · {off:,} more in the file types that are switched off"
+        if s.message and s.target.kind == "phone":
+            extra = s.message
         if s.bad_bytes:
             extra += f" · {human_size(s.bad_bytes)} of unreadable sectors were skipped"
         if stopped and s.carve_pos:
@@ -1109,6 +1253,7 @@ class ResultsPage(QWidget):
         self.progress.setValue(int(frac * 1000))
         phase = {"trash": "Checking Recycle Bin", "quick": "Quick scanning",
                  "deep": "Deep scanning", "lost": "Searching lost partitions",
+                 "names": "Restoring names and folders",
                  "pending": "Starting"}.get(ctl.phase, "Scanning")
         if ctl.paused:
             phase = "Paused"
@@ -1198,7 +1343,9 @@ class ResultsPage(QWidget):
 
     def _rebuild_trees(self):
         self.tree_dirty = False
-        files = self.model.all
+        ok = self._base_pred()
+        files = [f for f in self.model.all if ok(f)]
+        self._update_chips()
         cur = self.node_filter
         # path tree
         counts: dict[str, int] = {}
@@ -1281,7 +1428,8 @@ class ResultsPage(QWidget):
             elif key[0] == "path":
                 special = {"/Still in Recycle Bin": "delete-outline",
                            "/Deleted from Recycle Bin": "delete-restore", "/Lost Files (deep scan)": "magnify-scan",
-                           "/$Lost Files": "folder-alert-outline"}
+                           "/$Lost Files": "folder-alert-outline",
+                           "/Before format or damage": "folder-clock-outline"}
                 item.setIcon(0, theme.icon(special.get(k, "folder-outline"),
                                            theme.c("accent") if k in special else "#E2A00B"))
             elif key[0] == "date":
@@ -1393,7 +1541,8 @@ class ResultsPage(QWidget):
             sep.setObjectName("Faint")
             sep.setContentsMargins(4, 0, 4, 0)
             self.crumbs.addWidget(sep)
-            what = "Search results" if self.search.text().strip() else (
+            what = "Search results" if self.search.text().strip() else "Recovered in this session" \
+                if self.chk_recovered.isChecked() else "Gallery" if self.grid_delegate.gallery else (
                 ("File type" if self.tabs.currentIndex() == 1 else "Date") +
                 (f": {self.node_filter[1].strip('/').replace('/', ' › ')}" if self.node_filter else ""))
             lb = QLabel(what)
@@ -1445,12 +1594,17 @@ class ResultsPage(QWidget):
     # ------------------------------------------------------------ filters
     def _filter_menu(self):
         m = QMenu(self)
-        m.addSection("File type")
-        for cat in CATEGORIES:
-            a = m.addAction(theme.cat_icon(cat), cat)
+        exts: dict[str, int] = {}
+        for f in self.model.all:
+            if f.group not in self.hidden_groups:
+                exts[f.ext] = exts.get(f.ext, 0) + 1
+        sub = m.addMenu("File extensions")
+        for e, n in sorted(exts.items(), key=lambda x: -x[1])[:40]:
+            a = sub.addAction(f"{('.' + e) if e else 'No extension'}  ({n:,})")
             a.setCheckable(True)
-            a.setChecked(cat in self.filters["cats"])
-            a.toggled.connect(lambda on, c=cat: self._toggle_set("cats", c, on))
+            a.setChecked(e not in self.hidden_exts)
+            a.toggled.connect(lambda on, x=e: self._toggle_ext(x, on))
+        sub.setEnabled(bool(exts))
         m.addSection("File size")
         for key, text in ((None, "Any size"), ("s", "Under 1 MB"), ("m", "1 MB – 100 MB"),
                           ("l", "100 MB – 1 GB"), ("xl", "Over 1 GB")):
@@ -1467,6 +1621,7 @@ class ResultsPage(QWidget):
             a.triggered.connect(lambda _=False, k=key: self._set_filter("date", k))
         m.addSection("Found by")
         for key, text in (("trash", "Recycle Bin / Trash"), ("filesystem", "File system (with names)"),
+                          ("leftover", "Before a format or damage"),
                           ("carved", "Deep scan (raw)"), ("lost-partition", "Lost partitions"),
                           ("restore-point", "Windows restore points")):
             a = m.addAction(text)
@@ -1474,7 +1629,7 @@ class ResultsPage(QWidget):
             a.setChecked(key in self.filters["origins"])
             a.toggled.connect(lambda on, k=key: self._toggle_set("origins", k, on))
         m.addSection("Recoverability")
-        for key, text in ((None, "Any"), ("good", "Excellent & Good only")):
+        for key, text in ((None, "Any"), ("best", "Excellent only")):
             a = m.addAction(text)
             a.setCheckable(True)
             a.setChecked(self.filters["quality"] == key)
@@ -1492,17 +1647,88 @@ class ResultsPage(QWidget):
         self._apply_filters()
 
     def _clear_filters(self):
-        self.filters = {"cats": set(), "size": None, "date": None, "origins": set(), "quality": None}
+        self.filters = self._no_filters()
+        self.hidden_exts.clear()
+        self._filters_changed()
+
+    @staticmethod
+    def _no_filters():
+        return {"size": None, "date": None, "origins": set(), "quality": None}
+
+    def _base_pred(self):
+        """What this window is for: files that can be recovered (or were, this session),
+        of the types that are switched on."""
+        done, groups, exts = self.model.recovered, self.hidden_groups, self.hidden_exts
+        if self.chk_recovered.isChecked():
+            return lambda f: f.id in done
+        damaged = self.chk_damaged.isChecked()
+        return lambda f: f.group not in groups and f.ext not in exts and (
+            damaged or f.quality not in BAD_QUALITY or f.id in done)
+
+    def _filters_changed(self):
+        """Other files are shown now: hidden ones must not stay ticked for recovery."""
+        ok = self._base_pred()
+        self.model.checked = {f.id for f in self.model.checked_files() if ok(f)}
+        self._rebuild_trees()
         self._apply_filters()
+        self._update_selection()
+        if self.session and not self.scanning():
+            self._finished_ui()
+
+    def _toggle_group(self, grp, on):
+        (self.hidden_groups.discard if on else self.hidden_groups.add)(grp)
+        self._save_groups()
+
+    def _all_groups(self):
+        on = bool(self.hidden_groups)                   # tick all, or untick all
+        for c in self.chips.values():
+            c.blockSignals(True)
+            c.setChecked(on)
+            c.blockSignals(False)
+        self.hidden_groups = set() if on else set(GROUPS)
+        self._save_groups()
+
+    def _save_groups(self):
+        st = settings()
+        st.hidden_groups = sorted(self.hidden_groups)
+        st.save()
+        self._filters_changed()
+
+    def _toggle_ext(self, ext, on):
+        (self.hidden_exts.discard if on else self.hidden_exts.add)(ext)
+        self._filters_changed()
+
+    def _update_chips(self):
+        n: dict[str, int] = {}
+        bad = 0
+        damaged = self.chk_damaged.isChecked()
+        for f in self.model.all:
+            poor = f.quality in BAD_QUALITY
+            bad += poor
+            if damaged or not poor:
+                n[f.group] = n.get(f.group, 0) + 1
+        for grp, c in self.chips.items():
+            c.setText(GROUP_LABEL[grp] + (f"  {n[grp]:,}" if n.get(grp) else ""))
+        self.btn_all.setText("Tick all" if self.hidden_groups else "Untick all")
+        self.chk_damaged.setText("Damaged files too" + (f"  {bad:,}" if bad else ""))
+        done = len(self.model.recovered)
+        self.chk_recovered.setText(f"Recovered now  {done:,}")
+        self.chk_recovered.setVisible(done > 0)
+
+    def _set_view(self, mode):
+        self.grid_delegate.gallery = mode == "gallery"
+        self.views.setCurrentIndex(0 if mode == "list" else 1)
+        self.left.setVisible(mode != "gallery")          # more room for the pictures
+        self._apply_filters()
+        self.grid.doItemsLayout()
 
     def _filter_pred(self, include_node=True):
         fl = self.filters
-        preds = []
+        preds = [self._base_pred()]
+        if self.grid_delegate.gallery:
+            preds.append(lambda f: f.category in ("Photo", "Video"))
         if include_node and self.node_filter:
             preds.append(self._node_pred(self.node_filter))
-        if fl["cats"]:
-            cats = set(fl["cats"])
-            preds.append(lambda f: f.category in cats)
         if fl["size"]:
             lo, hi = {"s": (0, 1 << 20), "m": (1 << 20, 100 << 20), "l": (100 << 20, 1 << 30),
                       "xl": (1 << 30, 1 << 62)}[fl["size"]]
@@ -1514,7 +1740,7 @@ class ResultsPage(QWidget):
             o = set(fl["origins"])
             preds.append(lambda f: f.origin in o)
         if fl["quality"]:
-            preds.append(lambda f: f.quality in (Q_EXCELLENT, Q_GOOD))
+            preds.append(lambda f: f.quality == Q_EXCELLENT)
         text = self.search.text().strip()
         if text:
             q = parse(text)
@@ -1528,13 +1754,14 @@ class ResultsPage(QWidget):
                 preds.append(lambda f: low in f.name.lower() or low in f.path.lower())
         else:
             self.query_hint.hide()
-        active = sum(1 for k in ("cats", "origins") if fl[k]) + sum(
+        active = sum(1 for k in ("origins",) if fl[k]) + bool(self.hidden_exts) + sum(
             1 for k in ("size", "date", "quality") if fl[k])
         self.btn_filter.setText(f"Filter ({active})" if active else "Filter")
         return lambda f: all(p(f) for p in preds)
 
     def _apply_filters(self):
-        browse = self.tabs.currentIndex() == 0 and not self.search.text().strip()
+        browse = self.tabs.currentIndex() == 0 and not self.search.text().strip() \
+            and not self.grid_delegate.gallery and not self.chk_recovered.isChecked()
         self.model.browse = browse
         self.table.setColumnHidden(4, browse)
         self.model.set_predicate(self._filter_pred())
@@ -1546,6 +1773,8 @@ class ResultsPage(QWidget):
     def _update_counts(self):
         shown = len(self.model.view)
         self.no_match.setVisible(shown == 0 and len(self.model.all) > 0)
+        self.no_match.setText("No recoverable files with the types and filters you have on. "
+                              "Tick more file types above to see others.")
         if self.model.browse:
             nf = sum(1 for r in self.model.view if isinstance(r, FolderRow))
             parts = []
@@ -1555,8 +1784,7 @@ class ResultsPage(QWidget):
                 parts.append(f"{shown - nf:,} file{'s' if shown - nf != 1 else ''}")
             self.count_lbl.setText(" · ".join(parts))
         else:
-            self.count_lbl.setText(f"{shown:,} files" if shown == len(self.model.all)
-                                   else f"{shown:,} of {len(self.model.all):,} files")
+            self.count_lbl.setText(f"{shown:,} files")
 
     # ---------------------------------------------------------- selection
     def _select_all(self, on):
@@ -1585,6 +1813,10 @@ class ResultsPage(QWidget):
         m = QMenu(self)
         if len(rows_) == 1 and isinstance(rows_[0], FolderRow):
             m.addAction(folder_icon(), "Open", lambda: self.open_folder(rows_[0].key))
+        saved = self.model.recovered.get(getattr(rows_[0], "id", None)) if len(rows_) == 1 else None
+        if saved:
+            m.addAction(theme.icon("folder-open-outline"), "Show recovered copy",
+                        lambda: open_folder(os.path.dirname(saved)))
         if files:
             m.addAction(theme.icon("checkbox-marked-outline"), f"Check {len(files)} selected",
                         lambda: self.model.set_checked(files, True))
@@ -1599,7 +1831,7 @@ class ResultsPage(QWidget):
     def request_thumb(self, f, priority=False):
         if f.id in self._thumb_pending or f.id in self.model.thumbs:
             return
-        if f.size > (60 << 20) or f.size == 0:
+        if f.size == 0 or (f.size > (60 << 20) and f.ext not in VIDEO_EXTS):
             return
         self._thumb_pending.add(f.id)
         job = ThumbJob(f, self.session.target.raw_path if self.session else "", self.thumb_sig)
@@ -1608,6 +1840,14 @@ class ResultsPage(QWidget):
     def _thumb_done(self, fid, img):
         self.model.set_thumb(fid, QPixmap.fromImage(img))
         self.preview.thumb_ready(fid)
+
+    def _thumb_failed(self, fid):
+        """The complete data was read and does not decode: it is not really recoverable."""
+        f = next((x for x in self.model.all if x.id == fid), None)
+        if f is not None and f.quality not in BAD_QUALITY and fid not in self.model.recovered:
+            f.quality = Q_POOR
+            f.note = (f.note + "; " if f.note else "") + "the preview shows that its data is damaged"
+            self.refresh_timer.start(1500)
 
     # ------------------------------------------------------------ recover
     def _recover(self, files=None):
@@ -1657,4 +1897,9 @@ class ResultsPage(QWidget):
         st.last_recover_dir = dest
         st.save()
         sub = os.path.join(dest, f"Retriva Recovered {time.strftime('%Y-%m-%d %H-%M')}")
-        RecoverDialog(self, files, t.raw_path, sub, st.keep_folder_structure).exec()
+        dlg = RecoverDialog(self, files, t.raw_path, sub, st.keep_folder_structure)
+        dlg.exec()
+        if dlg.saved:
+            self.model.recovered.update({f.id: p for f, p in dlg.saved})
+            self.model.checked -= {f.id for f, _ in dlg.saved}
+            self._filters_changed()

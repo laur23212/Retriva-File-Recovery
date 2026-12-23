@@ -361,3 +361,76 @@ def repair_photo(src: str, out_dir: str, sample: str | None = None) -> RepairRes
             continue
     return RepairResult(False, message="Could not decode the photo. Try again with a sample "
                                        "photo taken by the same camera at the same resolution.")
+
+
+# ------------------------------------------------- previews and checking ----
+def video_frame(path: str, width: int = 320) -> bytes | None:
+    """One picture from a video as PNG data (None: no FFmpeg or no readable frame)."""
+    ff = ffmpeg_path()
+    if not ff:
+        return None
+    for seek in (["-ss", "1"], []):
+        try:
+            r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", *seek, "-i", path, "-an",
+                                "-frames:v", "1", "-vf", f"scale={width}:-2", "-f", "image2pipe",
+                                "-c:v", "png", "-"], capture_output=True, timeout=30,
+                               stdin=subprocess.DEVNULL, creationflags=_NOWIN)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.stdout:
+            return r.stdout
+    return None
+
+
+PHOTO_CHECK = (".jpg", ".jpeg", ".png")
+VIDEO_CHECK = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".3gp", ".mts", ".m2ts", ".wmv", ".webm",
+               ".mpg", ".flv")
+
+
+def is_damaged(path: str) -> bool | None:
+    """True/False for photos and videos that can be checked, None for everything else."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in PHOTO_CHECK:
+        try:
+            from PIL import Image, ImageFile
+        except ImportError:
+            return None
+        ImageFile.LOAD_TRUNCATED_IMAGES = False
+        try:
+            with Image.open(path) as im:
+                im.load()
+            return False
+        except Exception:
+            return True
+    if ext in VIDEO_CHECK and ffmpeg_path() and ffprobe_path():
+        if not _playable(path):
+            return True
+        r = subprocess.run([ffmpeg_path(), "-v", "error", "-i", path, "-map", "0:v:0?", "-c", "copy",
+                            "-f", "null", "-"], capture_output=True, stdin=subprocess.DEVNULL,
+                           creationflags=_NOWIN)
+        return r.returncode != 0
+    return None
+
+
+def repair_recovered(paths: list[str], out_dir: str, progress=None, cancelled=None) -> dict:
+    """Check recovered photos and videos; save repaired *copies* of damaged ones to
+    ``out_dir``. The recovered files themselves are never changed."""
+    res = {"checked": 0, "damaged": 0, "repaired": []}
+    for i, p in enumerate(paths):
+        if cancelled and cancelled():
+            break
+        if progress:
+            progress(i, len(paths), os.path.basename(p))
+        bad = is_damaged(p)
+        if bad is None:
+            continue
+        res["checked"] += 1
+        if not bad:
+            continue
+        res["damaged"] += 1
+        os.makedirs(out_dir, exist_ok=True)
+        photo = p.lower().endswith(PHOTO_CHECK)
+        r = repair_photo(p, out_dir) if photo else quick_video_repair(p, out_dir, cancelled)
+        if r.ok:
+            res["repaired"].append(r.output)
+    return res

@@ -5,21 +5,27 @@ all signature prefixes at once, so the scan runs at close to disk speed.
 Candidates are validated and sized by the resolvers in signatures.py. After
 a file is carved the scan jumps past it (like PhotoRec), which both speeds
 things up and avoids reporting thumbnails embedded inside other files.
+The exception: inside a large file, files with an unmistakable header that start
+on a cluster boundary are still reported. The large file may be half overwritten,
+and then the space it claims really holds other files.
 """
 from __future__ import annotations
 
 import numpy as np
 
-from .models import FoundFile, ORIGIN_CARVED, Q_GOOD, category_for
+from .models import FoundFile, ORIGIN_CARVED, Q_GOOD, Q_POOR, category_for
 from .signatures import SIGNATURES, Reader, Signature
 
 CHUNK = 16 << 20
+NESTED_MIN = 1 << 20          # look inside carved files larger than this
+NESTED_KEYS = {"jpg", "png", "pdf", "mp4", "mkv"}
 
 
 class Carver:
     def __init__(self, src, ctl, next_id, emit, *, types: list[str] | None = None,
                  known_starts: set[int] | None = None, start: int = 0,
-                 sector: int = 512, media_only: bool = False, on_boot_sector=None):
+                 sector: int = 512, media_only: bool = False, on_boot_sector=None,
+                 meta=None, used=None):
         self.src, self.ctl, self.next_id, self.emit = src, ctl, next_id, emit
         sigs = [s for s in SIGNATURES if not types or s.key in types]
         if media_only:
@@ -33,6 +39,8 @@ class Carver:
         self.counts: dict[str, int] = {}
         self.reader = Reader(src)
         self.on_boot_sector = on_boot_sector
+        self.used = used or (lambda off: False)    # does an existing file occupy this place?
+        self.meta = meta                  # MetaHits: collects old file-system records
         # Columns needed by the prefilter
         self.max_col = max(o + len(b) for s in self.sigs for o, b in s.conds) if self.sigs else 1
 
@@ -62,12 +70,21 @@ class Carver:
                 (arr[:, 510] == 0x55) & (arr[:, 511] == 0xAA)
             for row in np.nonzero(m)[0]:
                 self.on_boot_sector(base + int(row) * ss, "NTFS")
+            sig = (arr[:, 510] == 0x55) & (arr[:, 511] == 0xAA)
+            if sig.any():
+                for col, pat, fs in ((3, b"EXFAT   ", "exFAT"), (82, b"FAT32", "FAT32")):
+                    m = sig & (arr[:, col:col + len(pat)] == np.frombuffer(pat, dtype=np.uint8)).all(axis=1)
+                    for row in np.nonzero(m)[0]:
+                        self.on_boot_sector(base + int(row) * ss, fs)
+        if self.meta is not None:
+            self.meta.add_chunk(arr, base)
         hits.sort()
         return hits
 
     def run(self):
         size = self.src.size
         next_free = self.pos
+        inside = (0, 0)                   # large file we are currently inside
         while self.pos < size:
             self.ctl.check()
             # Align chunk reads to the reader's block size so it can reuse them.
@@ -77,25 +94,38 @@ class Carver:
                 break
             self.reader.prime(base, chunk)
             for off, si in self._candidates(chunk, base):
-                if off < next_free or off < self.pos:
-                    continue
-                if off in self.known:
+                if off < self.pos or self.used(off):
                     continue
                 s = self.sigs[si]
+                nested = off < next_free
+                if nested and not (inside[1] - inside[0] >= NESTED_MIN and off > inside[0]
+                                   and (off - inside[0]) % 4096 == 0 and s.key in NESTED_KEYS):
+                    continue
                 try:
                     hit = s.resolve(self.reader, off)
                 except Exception:
                     hit = None
                 if not hit or hit.size <= 0 or hit.size > s.max_size:
                     continue
+                if off in self.known:             # already listed with its real name
+                    if not nested:
+                        next_free = off + hit.size
+                        inside = (off, next_free)
+                    continue
                 if off + hit.size > size:
                     hit.size = size - off
                     hit.note = (hit.note + "; " if hit.note else "") + "file is cut off at end of device"
+                if nested:
+                    if hit.size < 4096:
+                        continue
+                    hit.note = (hit.note + "; " if hit.note else "") + "found inside the area of a larger file"
+                    self._emit(off, hit)
+                    continue
                 self._emit(off, hit)
                 next_free = off + hit.size
-                if next_free >= base + len(chunk):
-                    break
-            new_pos = max(base + len(chunk), next_free)
+                inside = (off, next_free)
+            # Never jump ahead: old file records and other files can lie in the gap.
+            new_pos = base + len(chunk)
             if new_pos % self.sector:
                 new_pos += self.sector - new_pos % self.sector
             self.pos = new_pos
@@ -107,9 +137,14 @@ class Carver:
         self.counts[ext] = n
         name = hit.name or f"{ext.upper()}_{n:06d}.{ext}"
         absoff = self.src.abs(off) if hasattr(self.src, "abs") else off
+        q = Q_GOOD
+        step = max(4096, hit.size // 64 // 4096 * 4096)
+        if any(self.used(p) for p in range(off, off + hit.size, step)):
+            q = Q_POOR
+            hit.note = (hit.note + "; " if hit.note else "") + "partly overwritten by newer files"
         f = FoundFile(id=self.next_id(), name=name,
                       path=f"/Lost Files (deep scan)/{category_for('x.' + ext)}/{ext.upper()}",
                       size=hit.size, origin=ORIGIN_CARVED, extents=[(absoff, hit.size)],
-                      captured=hit.captured, camera=hit.camera, quality=Q_GOOD, note=hit.note,
+                      captured=hit.captured, camera=hit.camera, quality=q, note=hit.note,
                       mtime=hit.captured)
         self.emit(f)

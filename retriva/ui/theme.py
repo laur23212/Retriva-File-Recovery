@@ -126,6 +126,10 @@ QListView::indicator:checked {{ background: {accent}; border-color: {accent};
 QCheckBox::indicator:indeterminate, QTreeView::indicator:indeterminate,
 QTableView::indicator:indeterminate, QListView::indicator:indeterminate {{
     background: {accent}; border-color: {accent}; image: url(:/dash.svg); }}
+QCheckBox#TypeChip {{ background: {surface}; border: 1px solid {border}; border-radius: 9px;
+                     padding: 5px 10px; spacing: 6px; }}
+QCheckBox#TypeChip:hover {{ background: {hover}; }}
+QCheckBox#TypeChip:checked {{ background: {accent_soft}; }}
 QRadioButton {{ spacing: 7px; }}
 QRadioButton::indicator {{ width: 14px; height: 14px; border-radius: 8px; border: 1.5px solid {faint};
                           background: {surface}; }}

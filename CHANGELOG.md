@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 – unreleased
+
+- **Files from before a quick format come back with their names and folders.** Retriva now searches the whole drive for the old file tables that a format leaves behind (NTFS, FAT16/32, exFAT), also when the drive was formatted to a different file system
+- **Drives that show as RAW or "needs to be formatted"** are read through their spare boot sector
+- **Deleted FAT32 and exFAT partitions** are found (before: NTFS only)
+- Nothing is skipped any more behind large or half-overwritten files, and files are compared with the drive's map of used space: overwritten files are marked *Poor* instead of *Good*, and parts of existing files are no longer listed as lost
+- **Results show only recoverable files**, with a switch for every file type. System and temporary files start switched off; damaged files are one tick away
+- **Gallery** with previews of recoverable photos *and videos*. Files whose preview turns out damaged drop out
+- **Recovered now**: the files you have saved in this session
+- **Phones & Devices**: lists what is left in an Android phone's trash, hidden files and thumbnails; guides for phones, SD cards and the PS Vita
+- **Check and repair after recovery** (optional): damaged photos and videos get a repaired copy
+- Fix: a file that could only be read in part was reported as recovered; resumed scans listed existing files as lost
+
 ## 0.1.3 – 2026-12-14
 
 - **Verified on real Windows**: a new automatic test deletes files on an NTFS disk (Shift+Delete, Recycle Bin + empty, whole folders, restore points) and checks that Retriva gets them back byte-for-byte

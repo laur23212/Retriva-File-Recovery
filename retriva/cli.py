@@ -31,6 +31,9 @@ def cmd_list(a):
         print(f"{d.raw_path or d.name:28} {_hs(d.size):>10}  {d.model}")
         for v in d.children:
             print(f"  {v.raw_path:26} {_hs(v.size):>10}  {v.fs:7} {v.label:16} {v.mount}")
+    from .core.phones import list_phones
+    for p in list_phones():
+        print(f"{p.id:28} {'':>10}  {p.name}  ({p.state}: {p.hint})")
 
 
 def cmd_scan(a):
@@ -38,6 +41,8 @@ def cmd_scan(a):
     from .core.scanner import ScanSession, ScanTarget, Scanner
     from .config import settings
     kind = "image" if os.path.isfile(a.source) else ("disk" if a.disk else "volume")
+    if a.source.startswith(("adb:", "mtp:", "dir:")):
+        kind = "phone"
     if a.types:
         settings().carve_types = a.types.split(",")
     s = ScanSession(ScanTarget(kind=kind, title=a.source, raw_path=a.source,
@@ -58,7 +63,9 @@ def cmd_scan(a):
     if sc.error:
         print("Error:", sc.error, file=sys.stderr)
         return 1
-    files = s.found
+    files = s.found if a.damaged else [f for f in s.found if f.quality not in ("Poor", "Erased")]
+    if len(files) < len(s.found):
+        print(f"{len(s.found) - len(files):,} overwritten or erased files left out (--damaged includes them).")
     if a.only:
         exts = set(a.only.lower().split(","))
         files = [f for f in files if f.ext in exts]
@@ -108,6 +115,7 @@ def main(argv=None):
     s.add_argument("--media", action="store_true", help="photos & videos only (deep scan)")
     s.add_argument("--types", help="deep scan signature keys, e.g. jpg,mp4,zip")
     s.add_argument("--only", help="recover only these extensions, e.g. jpg,docx")
+    s.add_argument("--damaged", action="store_true", help="include overwritten / damaged files")
     s.add_argument("--out", help="recover found files into this folder")
     s.add_argument("--json", help="write results list to a JSON file")
     s.set_defaults(fn=cmd_scan)

@@ -15,7 +15,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y dosfstools mtools ntfs-3g ffmpeg libegl1 libgl1 libxkbcommon0
+          sudo apt-get install -y dosfstools mtools ntfs-3g exfatprogs ffmpeg libegl1 libgl1 libxkbcommon0
           python -m pip install -r requirements.txt pyflakes
       - name: Lint
         run: python -m pyflakes retriva
@@ -23,6 +23,8 @@ jobs:
         run: |
           sudo -E env PATH="$PATH" python tests/test_engine.py
           sudo -E env PATH="$PATH" python tests/test_recycle_bin.py
+          sudo -E env PATH="$PATH" python tests/test_format.py
+          python tests/test_phones.py
       - name: UI smoke test
         run: |
           python tests/make_samples.py /tmp/s >/dev/null

@@ -244,6 +244,7 @@ class NTFSScanner:
         self.vol = NTFSVolume(src)
         self.include_existing = include_existing
         self.live_starts: set[int] = set()
+        self.mft_ranges: list[tuple[int, int]] = []    # absolute (start, end) of this $MFT
 
     def run(self, path_filter: str | list | None = None):
         """``path_filter``: folder path(s) inside the volume ("/Users/Ana/Desktop");
@@ -263,6 +264,8 @@ class NTFSScanner:
                 recno += cnt * vol.cluster // rs
                 continue
             run_off = lcn * vol.cluster
+            a = self.src.abs(run_off) if hasattr(self.src, "abs") else run_off
+            self.mft_ranges.append((a, a + cnt * vol.cluster))
             run_recs = cnt * vol.cluster // rs
             i = 0
             while i < run_recs:
@@ -276,7 +279,10 @@ class NTFSScanner:
                 self.ctl.progress(recno + i, total)
             recno += run_recs
 
-        # Build folder paths for every candidate.
+        self.resolve(dirs, candidates, ext_data, prefixes)
+
+    def resolve(self, dirs, candidates, ext_data, prefixes=()):
+        """Build folder paths and data locations for every candidate record."""
         cache: dict[int, str] = {ROOT_RECORD: ""}
 
         def path_of(rec: int, ref_seq: int, depth=0) -> str:

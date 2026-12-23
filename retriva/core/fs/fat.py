@@ -54,12 +54,34 @@ def guess_first_letter(name: str, siblings: list[str]) -> str:
     return name
 
 
+def exfat_set_valid(data: bytes, i: int) -> bool:
+    """Check the checksum of the exFAT entry set at ``i`` (deleted sets included)."""
+    n = 32 * (data[i + 1] + 1)
+    if data[i + 1] < 2 or data[i + 1] > 18 or i + n > len(data):
+        return False
+    want = data[i + 2] | data[i + 3] << 8
+    s = 0
+    for k in range(n):
+        if k in (2, 3):
+            continue
+        b = data[i + k]
+        if k % 32 == 0:
+            b |= 0x80                 # deleting only clears the "in use" bits
+        s = (((s << 15) | (s >> 1)) + b) & 0xFFFF
+    return s == want
+
+
 class _Base:
     def __init__(self, src, ctl, next_id, emit):
         self.src, self.ctl, self.next_id, self.emit = src, ctl, next_id, emit
         self.visited_dirs: set[int] = set()
         self.dirs_done = 0
         self.live_starts: set[int] = set()   # data offsets of existing files (deep scan skips them)
+        self.dir_offsets: set[int] = set()   # clusters already read as folders
+        self.include_existing = False        # damaged volume: list the existing files too
+
+    def _note_dirs(self, clusters):
+        self.dir_offsets.update(self.abs(self.cl_off(c)) for c in clusters)
 
     def abs(self, off):
         return self.src.abs(off) if hasattr(self.src, "abs") else off
@@ -180,6 +202,7 @@ class FATScanner(_Base):
         if not clusters or clusters[0] in self.visited_dirs:
             return
         self.visited_dirs.add(clusters[0])
+        self._note_dirs(clusters)
         self._parse_dir(self._read_clusters(clusters, 4096), path, deleted)
 
     def _parse_dir(self, data, path, parent_deleted):
@@ -232,7 +255,7 @@ class FATScanner(_Base):
                 if start >= 2:
                     subdirs.append((start, name, is_del, deleted))
                 continue
-            if not is_del:
+            if not is_del and not self.include_existing:
                 if start >= 2:
                     self.live_starts.add(self.abs(self.cl_off(start)))
                 continue
@@ -241,7 +264,7 @@ class FATScanner(_Base):
                     self.path_filter.lower().rstrip("/") + "/"):
                 continue
             f = FoundFile(id=self.next_id(), name=name, path=folder, size=size,
-                          origin=ORIGIN_FS, mtime=mtime)
+                          origin=ORIGIN_FS, mtime=mtime, is_deleted=is_del)
             if deleted and not has_lfn:
                 f.note = "first letter of the name guessed (FAT 8.3 name)"
             if size:
@@ -249,6 +272,8 @@ class FATScanner(_Base):
                     clusters, f.quality = self.guess_chain(start, size)
                 else:   # live entry inside a deleted folder
                     clusters, f.quality = self.chain(start), Q_GOOD
+                    if len(clusters) * self.cs < size and is_del:    # its chain was erased
+                        clusters, f.quality = self.guess_chain(start, size)
                 f.extents = self.extents_for(clusters, size)
                 if not f.extents:
                     continue
@@ -263,6 +288,9 @@ class FATScanner(_Base):
                 else:
                     f.note = "first letter of the name is unknown (FAT 8.3 name)"
             self.emit(f)
+        self._walk_subdirs(subdirs, path)
+
+    def _walk_subdirs(self, subdirs, path):
         for start, name, is_del, own_deleted in subdirs:
             sub = f"{path}/{name}" if path else name
             if own_deleted:
@@ -271,6 +299,7 @@ class FATScanner(_Base):
                 data = self._read_clusters(cl)
                 # cut at first unused entry
                 self.visited_dirs.add(start)
+                self._note_dirs([start])
                 self._parse_dir(data, sub, True)
             else:
                 self._dir(self.chain(start), sub, is_del)
@@ -332,6 +361,7 @@ class ExFATScanner(_Base):
                 self.bitmap = self._read(self.chain(fc))[:ln]
                 break
         self.visited_dirs.add(self.root)
+        self._note_dirs(self.chain(self.root))
         self._parse_dir(root, "", False)
 
     def _read(self, clusters):
@@ -378,7 +408,7 @@ class ExFATScanner(_Base):
                 if first >= 2:
                     subdirs.append((first, length, nofat, name, is_del, deleted))
                 continue
-            if not is_del:
+            if not is_del and not self.include_existing:
                 if first >= 2:
                     self.live_starts.add(self.abs(self.cl_off(first)))
                 continue
@@ -387,19 +417,23 @@ class ExFATScanner(_Base):
                     self.path_filter.lower().rstrip("/") + "/"):
                 continue
             f = FoundFile(id=self.next_id(), name=name, path=folder, size=length,
-                          origin=ORIGIN_FS, mtime=mtime)
+                          origin=ORIGIN_FS, mtime=mtime, is_deleted=is_del)
             if length:
                 if first < 2:
                     continue
-                cl, f.quality = self.clusters_for(first, length, nofat, deleted)
+                cl, f.quality = self.clusters_for(first, length, nofat, is_del)
                 f.extents = self.extents_for(cl, length)
             else:
                 f.quality = Q_GOOD
             self.emit(f)
+        self._walk_subdirs(subdirs, path)
+
+    def _walk_subdirs(self, subdirs, path):
         for first, length, nofat, name, is_del, own_del in subdirs:
             if first in self.visited_dirs:
                 continue
             self.visited_dirs.add(first)
             cl, _ = self.clusters_for(first, max(length, self.cs), nofat, own_del)
+            self._note_dirs(cl[:4096])
             sub = f"{path}/{name}" if path else name
             self._parse_dir(self._read(cl[:4096]), sub, is_del)

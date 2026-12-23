@@ -72,6 +72,10 @@ Reading drives directly needs administrator rights: Windows asks automatically; 
 ### Recover from anywhere
 - Internal drives, **USB sticks, SD/microSD cards, external disks**
 - **Whole disks**, including deleted or damaged partitions (lost NTFS partitions are found and rebuilt)
+- **Formatted drives**: after a quick format, files that were not overwritten come back, most of them **with their original names and folders** (NTFS, FAT, exFAT), even if the drive was formatted to another file system
+- **RAW drives** ("You need to format the disk"): read through the spare boot sector
+- **Android phones**: files left in the trash, hidden files and preview copies. Deleted files *inside* a phone are encrypted and can't be recovered by any computer program; a phone's **SD card** in a card reader gets the full scan
+- **PS Vita** memory cards and SD2Vita, when connected as a USB drive with VitaShell
 - **Recycle Bin**: files **deleted from the Recycle Bin after you emptied it** come back with their original names and folders (NTFS), plus anything still inside it
 - **Trash** (Linux), **Desktop**, or **any single folder**
 - **Disk image files**: `.img`, `.dd`, `.raw`, `.bin`, `.iso`, `.vhd`, `.001`
@@ -92,6 +96,8 @@ Reading drives directly needs administrator rights: Windows asks automatically; 
 - **Archives & programs**: ZIP, RAR, 7-Zip, GZip, EXE/DLL
 
 ### Browse and choose
+- **Only recoverable files are listed**, with a tick box for every file type (system and temporary files start hidden)
+- **Gallery** with previews of recoverable photos and videos
 - **File Explorer–style browsing**: open folders, go up, clickable path bar; tick a folder to select everything inside
 - Views by **location**, **file type** and **capture date** (EXIF date & camera model for photos)
 - **List** and **thumbnail** views, select all or whole folders with one tick
@@ -177,6 +183,8 @@ Video repair needs **FFmpeg**: on Linux `sudo apt install ffmpeg` (or your distr
 retriva/core/blockio.py     read-only raw disk access, bad-sector skipping, reconnect
 retriva/core/devices.py     drive & partition discovery (Windows and Linux)
 retriva/core/fs/            MBR/GPT, NTFS, FAT and exFAT recovery
+retriva/core/fs/leftover.py old file tables from before a format or damage
+retriva/core/phones.py      what is left on a connected Android phone
 retriva/core/signatures.py  50+ file formats with structure-aware sizing
 retriva/core/carver.py      fast deep scan (vectorised with NumPy)
 retriva/core/scanner.py     scan pipeline, pause/resume, saved sessions
@@ -189,7 +197,9 @@ tests/                      end-to-end tests on real file-system images
 ## Tests
 
 ```bash
-sudo python tests/test_engine.py    # Linux; needs dosfstools mtools ntfs-3g ffmpeg
+sudo python tests/test_engine.py    # Linux; needs dosfstools mtools ntfs-3g exfatprogs ffmpeg
+sudo python tests/test_format.py    # quick formats, deleted partitions, RAW drives
+python tests/test_phones.py
 ```
 
 The tests create real FAT32, NTFS and partitioned disk images, delete files from them, scan, recover, and check that every recovered file is **byte-for-byte identical** to the original.

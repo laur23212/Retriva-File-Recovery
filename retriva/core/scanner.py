@@ -19,7 +19,8 @@ from .carver import Carver
 from .fs.detect import detect_fs, parse_partitions
 from .fs.fat import ExFATScanner, FATScanner
 from .fs.ntfs import NTFSScanner
-from .models import FoundFile, ORIGIN_FS, ORIGIN_LOST_PART
+from .fs.leftover import Geometry, MetaHits, Space, adopt, recover_leftovers
+from .models import FoundFile, ORIGIN_FS, ORIGIN_LOST_PART, Q_ERASED, Q_POOR
 from .trash import scan_trash
 
 
@@ -27,9 +28,44 @@ class StopScan(Exception):
     pass
 
 
+class PatchedSource(SubSource):
+    """A volume whose damaged boot sector is replaced (in memory) by its spare copy."""
+
+    def __init__(self, sub: SubSource, boot: bytes):
+        super().__init__(sub.base, sub.offset, sub.size)
+        self.boot = boot
+
+    def read(self, off, n):
+        data = super().read(off, n)
+        if off < len(self.boot):
+            keep = self.boot[off:off + len(data)]
+            data = keep + data[len(keep):]
+        return data
+
+
+def _boot_size(bs: bytes, fs: str) -> tuple[int, int]:
+    """(bytes per sector, volume size in bytes) from a boot sector."""
+    if fs == "exFAT":
+        bps = 1 << min(bs[108], 16)
+        return bps, struct.unpack_from("<Q", bs, 72)[0] * bps
+    bps = struct.unpack_from("<H", bs, 11)[0]
+    if fs == "FAT32":
+        return bps, struct.unpack_from("<I", bs, 32)[0] * bps
+    return bps, struct.unpack_from("<Q", bs, 0x28)[0] * bps
+
+
+def _cluster_size(bs: bytes, fs: str) -> int:
+    if fs == "exFAT":
+        return 1 << min(bs[108] + bs[109], 25)
+    spc = bs[13]
+    if fs == "NTFS" and spc > 0x80:
+        spc = 1 << (256 - spc)
+    return struct.unpack_from("<H", bs, 11)[0] * spc
+
+
 @dataclass
 class ScanTarget:
-    kind: str               # volume | disk | image | folder | trash
+    kind: str               # volume | disk | image | folder | trash | phone
     title: str
     raw_path: str = ""      # device or image to read
     mount: str = ""         # mount point / drive root, if any
@@ -53,6 +89,7 @@ class ScanSession:
     bad_bytes: int = 0
     elapsed: float = 0.0
     message: str = ""
+    meta: dict = field(default_factory=dict)   # old file records noted by the deep scan
 
     @property
     def file(self):
@@ -62,7 +99,8 @@ class ScanSession:
         data = {"version": __version__, "id": self.id, "created": self.created,
                 "phase": self.phase, "carve_pos": self.carve_pos, "elapsed": self.elapsed,
                 "bad_bytes": self.bad_bytes, "target": self.target.to_json(),
-                "found": [f.to_json() for f in list(self.found)]}
+                "found": [f.to_json() for f in list(self.found)],
+                "meta": self.meta}          # keep after "found": list_saved() reads the header only
         tmp = self.file.with_suffix(".tmp")
         with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as fh:
             json.dump(data, fh, separators=(",", ":"))
@@ -78,6 +116,7 @@ class ScanSession:
                 phase=d["phase"], carve_pos=d["carve_pos"], bad_bytes=d.get("bad_bytes", 0),
                 elapsed=d.get("elapsed", 0.0))
         s.found = [FoundFile.from_json(x) for x in d["found"]]
+        s.meta = d.get("meta") or {}
         return s
 
     @staticmethod
@@ -101,7 +140,7 @@ class ScanSession:
 class Controller:
     """Shared between UI and scan thread: pause/stop, progress, messages."""
 
-    PHASE_WEIGHTS = {"trash": 0.02, "quick": 0.18, "deep": 0.78, "lost": 0.02}
+    PHASE_WEIGHTS = {"trash": 0.02, "quick": 0.18, "deep": 0.76, "lost": 0.02, "names": 0.02}
 
     def __init__(self):
         self._run = threading.Event()
@@ -172,6 +211,11 @@ class Scanner(threading.Thread):
         self._last_save = time.time()
         self.lost_parts: list[tuple[int, str]] = []
         self.live_starts: set[int] = set()
+        self.renamed = 0                 # deep-scan files that got their real name back
+        self.volumes: list[dict] = []    # file systems found: start, length, fs, scanner
+        self.meta_skip: list[tuple[int, int]] = []
+        self.dir_offsets: set[int] = set()
+        self.hits = MetaHits(session.meta)
         self.erased = 0
         self.read_errors: list = []
         self.src = None
@@ -181,6 +225,8 @@ class Scanner(threading.Thread):
             self.ctl.weights = {"trash": 0.1, "quick": 0.9}
         if t.kind == "trash":
             self.ctl.weights = {"trash": 0.05, "quick": 0.95}
+        if t.kind == "phone":
+            self.ctl.weights = {"quick": 1.0}
 
     def next_id(self):
         return next(self._ids)
@@ -202,6 +248,7 @@ class Scanner(threading.Thread):
 
     def _checkpoint(self):
         self._last_save = time.time()
+        self.s.meta = self.hits.to_json()
         try:
             self.s.save()
         except Exception:
@@ -215,9 +262,11 @@ class Scanner(threading.Thread):
     def run(self):
         t0 = time.time()
         t = self.s.target
-        resumed = self.s.phase in ("deep", "lost") and self.s.found is not None
+        resumed = self.s.phase in ("deep", "lost", "names") and self.s.found is not None
         try:
-            if not resumed:
+            if t.kind == "phone":
+                self._phase_phone()
+            elif not resumed:
                 self._phase_trash()
                 if t.kind == "trash":
                     self._phase_emptied_bin()
@@ -226,15 +275,22 @@ class Scanner(threading.Thread):
                     self._phase_quick()
             else:
                 self._open()
+                self._relearn_volumes()
                 if self.s.found:
                     self.on_found(list(self.s.found))
-            if t.kind not in ("trash", "folder") and t.deep:
-                if self.s.phase != "lost":
+            if t.kind not in ("trash", "folder", "phone") and t.deep:
+                if self.s.phase not in ("lost", "names"):
                     self._phase_deep()
-                self._phase_lost()
+                if self.s.phase != "names":
+                    self._phase_lost()
+                if not t.media_only:
+                    self._phase_leftovers()
+                self.s.meta = {}
             self._set_phase("done")
         except StopScan:
-            self.s.phase = "stopped" if self.s.phase != "deep" else "deep"
+            if self.s.phase not in ("deep", "lost", "names"):
+                self.s.phase = "stopped"
+            self.s.meta = self.hits.to_json()
             self.s.message = "Scan stopped"
         except SourceError as e:
             self.error = str(e)
@@ -331,8 +387,27 @@ class Scanner(threading.Thread):
         for p in parts:
             if p.fs:
                 yield SubSource(src, p.offset, p.length), p.fs
+            else:
+                rescued = self._backup_boot(SubSource(src, p.offset, p.length))
+                if rescued:
+                    yield rescued
         if not parts and fs:
             yield SubSource(src, 0, src.size), fs
+        elif not parts:
+            rescued = self._backup_boot(SubSource(src, 0, src.size))
+            if rescued:
+                yield rescued
+
+    def _backup_boot(self, sub):
+        """The drive shows as RAW / "needs to be formatted": every file system keeps a
+        spare boot sector. If the spare is intact, read the volume through it."""
+        for off in (6 * 512, 12 * 512, 12 * 4096, sub.size - 512, sub.size - 4096):
+            if off <= 0:
+                continue
+            fs = detect_fs(sub.read(off, 512))
+            if fs in ("NTFS", "exFAT", "FAT32"):
+                return PatchedSource(sub, sub.read(off, 512)), fs
+        return None
 
     def _fs_path_filter(self):
         t = self.s.target
@@ -356,7 +431,10 @@ class Scanner(threading.Thread):
                 return self._run_ntfs(sub, path_filter)
             sc = cls(sub, self.ctl, self.next_id, self.emit)
             sc.live_starts = self.live_starts
+            sc.include_existing = isinstance(sub, PatchedSource)
+            self._remember(sub, fs, sc)
             sc.run(path_filter)
+            self.dir_offsets |= sc.dir_offsets
             return True
         except StopScan:
             raise
@@ -371,9 +449,12 @@ class Scanner(threading.Thread):
         original folder (from the deleted $I record) and reported there."""
         from .trash import remap_recycle_bin
         buf: list[FoundFile] = []
-        sc = NTFSScanner(sub, self.ctl, self.next_id, buf.append)
+        sc = NTFSScanner(sub, self.ctl, self.next_id, buf.append,
+                         include_existing=isinstance(sub, PatchedSource))
         sc.live_starts = self.live_starts
+        self._remember(sub, "NTFS", sc)
         sc.run([path_filter, "/$Recycle.Bin"] if path_filter else None)
+        self.meta_skip += sc.mft_ranges
         t = self.s.target
         letter = t.mount[:2].upper() if len(t.mount) >= 2 and t.mount[1] == ":" else ""
         in_bin = [f for f in buf if f.path.lower().startswith("/$recycle.bin")]
@@ -391,6 +472,33 @@ class Scanner(threading.Thread):
                 continue
             self.emit(f)
         return True
+
+    def _remember(self, sub, fs, sc):
+        self.volumes.append(dict(start=sub.abs(0), length=sub.size, fs=fs, sc=sc))
+
+    def _relearn_volumes(self):
+        """After resuming a saved scan: read the current file table again (silently), so
+        existing files are not reported as lost ones."""
+        if self.s.target.media_only:
+            return
+        emit, self.emit = self.emit, lambda f: None
+        try:
+            self.known_part_starts = {0}
+            for sub, fs in list(self._volumes()):
+                self._run_fs(sub, fs)
+        finally:
+            self.emit = emit
+
+    def _phase_phone(self):
+        from .phones import scan_phone
+        self._set_phase("quick")
+        n = 0
+        for f in scan_phone(self.s.target.raw_path, self.ctl, self.next_id):
+            self.emit(f)
+            n += 1
+        self.flush()
+        if not n:
+            self.s.message = "Nothing recoverable is left in this phone's trash or hidden folders"
 
     def _phase_quick(self):
         self._set_phase("quick")
@@ -499,17 +607,22 @@ class Scanner(threading.Thread):
     def _phase_deep(self):
         self._set_phase("deep")
         self.ctl.status = "Deep scanning (searching raw sectors for files)"
-        known = {f.first_offset for f in self.s.found if f.first_offset is not None}
+        # A record whose data was overwritten must not hide what is stored there now.
+        known = {f.first_offset for f in self.s.found
+                 if f.first_offset is not None and f.quality not in (Q_POOR, Q_ERASED)}
         known |= self.live_starts
         st = settings()
 
         def boot(off, fs):
-            self.lost_parts.append((off, fs))
+            if (off, fs) not in self.hits.boot:
+                self.hits.boot.append((off, fs))
 
         car = Carver(self.src, self.ctl, self.next_id, self.emit,
                      types=st.carve_types or None, known_starts=known, start=self.s.carve_pos,
                      media_only=self.s.target.media_only,
-                     on_boot_sector=None if self.s.target.media_only else boot)
+                     on_boot_sector=None if self.s.target.media_only else boot,
+                     meta=None if self.s.target.media_only else self.hits,
+                     used=self._space().used)
         orig_progress = self.ctl.progress
 
         def prog(done, total):
@@ -527,24 +640,28 @@ class Scanner(threading.Thread):
         self.flush()
 
     def _phase_lost(self):
-        """Run NTFS metadata recovery on boot sectors found outside known partitions."""
+        """Read lost partitions: boot sectors found outside the known partitions."""
         self._set_phase("lost")
+        self.lost_parts = list(self.hits.boot)
         known = getattr(self, "known_part_starts", {0}) or {0}
         done_offsets = set()
+        carved = {f.first_offset: f for f in self.s.found if f.origin == "carved"}
         for off, fs in self.lost_parts:
             if off in known or off in done_offsets:
                 continue
             bs = self.src.read(off, 512)
             try:
-                bps = struct.unpack_from("<H", bs, 11)[0]
-                total = struct.unpack_from("<Q", bs, 0x28)[0] * bps
+                bps, total = _boot_size(bs, fs)
             except struct.error:
                 continue
-            # Skip backup boot sectors (stored at the end of a partition)
-            if any(k + total == off for k in known) or total <= 0 or bps not in (512, 1024, 2048, 4096):
+            if total <= 0 or bps not in (512, 1024, 2048, 4096) or off + total > self.src.size + bps:
+                continue
+            # Skip spare boot sectors (NTFS: at the end of a partition, FAT32/exFAT: near its start)
+            spare = {"NTFS": total, "FAT32": 6 * bps, "exFAT": 12 * bps}[fs]
+            if off - spare in known or off - spare in done_offsets:
                 continue
             done_offsets.add(off)
-            self.ctl.status = f"Recovering lost NTFS partition at {off / (1 << 30):.1f} GB"
+            self.ctl.status = f"Recovering lost {fs} partition at {off / (1 << 30):.1f} GB"
             sub = SubSource(self.src, off, total + bps)
             before = len(self.s.found)
 
@@ -552,11 +669,98 @@ class Scanner(threading.Thread):
                 f.path = f"/Lost Partition @ {_o // (1 << 20)} MB" + f.path
                 f.note = (f.note + "; " if f.note else "") + "from lost partition"
                 f.origin = ORIGIN_LOST_PART
-                self.emit(f)
+                c = carved.pop(f.first_offset, None) if f.first_offset is not None else None
+                if c is not None and (c.size == f.size or c.category == f.category):
+                    adopt(c, f)               # same file: name the deep-scan result instead
+                    self.renamed += 1
+                else:
+                    self.emit(f)
             try:
-                NTFSScanner(sub, self.ctl, self.next_id, emit_lost, include_existing=True).run()
+                cls = {"NTFS": NTFSScanner, "FAT32": FATScanner, "exFAT": ExFATScanner}[fs]
+                sc = cls(sub, self.ctl, self.next_id, emit_lost)
+                sc.include_existing = True
+                sc.run()
+                self._remember(sub, fs, sc)
+                self.meta_skip += getattr(sc, "mft_ranges", [])
+                self.dir_offsets |= getattr(sc, "dir_offsets", set())
             except StopScan:
                 raise
             except Exception:
                 del self.s.found[before:]
         self.flush()
+
+    def _phase_leftovers(self):
+        """Names and folders from before a format, or of a damaged file system."""
+        self._set_phase("names")
+        h = self.hits
+        h.ntfs = _subtract(h.ntfs, self.meta_skip)
+        h.fat = [o for o in h.fat if o not in self.dir_offsets]
+        # Skip hits inside folders the quick scan has already read.
+        h.exfat = [o for o in h.exfat if not self._already_read(o)]
+        h.fatmore = [o for o in h.fatmore if not self._already_read(o)]
+        if not h:
+            return
+        known: dict[str, list] = {"NTFS": [], "exFAT": [], "FAT": []}
+        for v in self.volumes:
+            sc, start = v["sc"], v["start"]
+            if v["fs"] == "NTFS":
+                known["NTFS"].append(Geometry(start, sc.vol.cluster))
+            else:
+                base = start + sc.cl_off(2) - 2 * sc.cs
+                known["exFAT" if v["fs"] == "exFAT" else "FAT"].append(Geometry(base, sc.cs))
+        for off, fs in h.boot:        # spare boot sectors of the old volume
+            bs = self.src.read(off, 512)
+            try:
+                bps, total = _boot_size(bs, fs)
+                cs = _cluster_size(bs, fs)
+            except struct.error:
+                continue
+            if fs == "NTFS" and cs:
+                known["NTFS"] += [Geometry(o, cs) for o in (off - total, off) if o >= 0]
+        res = recover_leftovers(h, self.src, self.ctl, self.next_id, self.s.found,
+                                self._space(),
+                                known, self.live_starts)
+        self.renamed = res["named"]
+        self._check_erased(res["new"])
+        for f in res["new"]:
+            self.emit(f)
+        self.flush()
+
+    def _space(self) -> Space:
+        """Which parts of the drive are occupied by files that still exist."""
+        vols = []
+        for v in self.volumes:
+            sc = v["sc"]
+            if v["fs"] == "NTFS":
+                def fn(o, vol=sc.vol):
+                    return vol.cluster_in_use(o // vol.cluster)
+            else:
+                def fn(o, s=sc, first=sc.cl_off(2)):
+                    return o >= first and s.in_use((o - first) // s.cs + 2)
+            vols.append((v["start"], v["length"], fn))
+        return Space(vols)
+
+    def _already_read(self, off) -> bool:
+        for v in self.volumes:
+            if v["fs"] != "NTFS" and v["start"] <= off < v["start"] + v["length"]:
+                sc = v["sc"]
+                data = v["start"] + sc.cl_off(2)
+                if off < data or data + (off - data) // sc.cs * sc.cs in self.dir_offsets:
+                    return True
+        return False
+
+
+def _subtract(ranges, cut):
+    """Remove the ``cut`` ranges from ``ranges`` ([start, end] lists)."""
+    cut = sorted((s, e) for s, e in cut)
+    out = []
+    for s, e in ranges:
+        for cs, ce in cut:
+            if ce <= s or cs >= e:
+                continue
+            if cs > s:
+                out.append([s, cs])
+            s = max(s, ce)
+        if s < e:
+            out.append([s, e])
+    return out

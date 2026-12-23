@@ -37,6 +37,7 @@ class RecoveryResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
     bytes: int = 0
     cancelled: bool = False
+    saved: list[tuple[FoundFile, str]] = field(default_factory=list)   # (file, where it is now)
 
 
 def recover_files(files: list[FoundFile], raw_path: str | None, dest: str,
@@ -75,13 +76,21 @@ def recover_files(files: list[FoundFile], raw_path: str | None, dest: str,
                         if progress:
                             progress(done, total, f.name)
                         if cancelled and cancelled():
+                            res.cancelled = True
                             break
+                if res.cancelled:                 # don't leave a half-written file behind
+                    os.remove(out)
+                    break
+                if written < f.size:
+                    res.failed.append((f.full_path, "only part of the file could be read"))
+                    continue
                 if f.mtime:
                     try:
                         os.utime(out, (f.mtime, f.mtime))
                     except (OSError, OverflowError, ValueError):
                         pass
                 res.ok += 1
+                res.saved.append((f, out))
                 res.bytes += written
             except Exception as e:
                 res.failed.append((f.full_path, str(e)))

@@ -21,3 +21,7 @@ Retriva is built to be trustworthy software you can run on a disk full of privat
 * If the network is unavailable, the check silently does nothing.
 
 You can audit all of this in [`retriva/core/updater.py`](retriva/core/updater.py). It is the only module that opens a network connection.
+
+## Phones
+
+If the `adb` program is installed, Retriva uses it to list and read an Android phone over the USB cable. `adb` runs its own small helper on this computer (`localhost` only). Nothing is sent to the internet, and nothing is written to the phone.

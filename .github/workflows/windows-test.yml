@@ -16,3 +16,5 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Delete files on a real NTFS disk, then recover them with Retriva
         run: python -u tests/test_windows_e2e.py
+      - name: Quick-format real NTFS, FAT32 and exFAT drives, then recover the files
+        run: python -u tests/test_windows_format.py
