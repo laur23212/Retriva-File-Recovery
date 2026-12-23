@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 – unreleased
+## 0.2.0 – 2026-12-23
 
 - **Files from before a quick format come back with their names and folders.** Retriva now searches the whole drive for the old file tables that a format leaves behind (NTFS, FAT16/32, exFAT), also when the drive was formatted to a different file system
 - **Drives that show as RAW or "needs to be formatted"** are read through their spare boot sector
@@ -10,6 +10,9 @@
 - **Gallery** with previews of recoverable photos *and videos*. Files whose preview turns out damaged drop out
 - **Recovered now**: the files you have saved in this session
 - **Phones & Devices**: lists what is left in an Android phone's trash, hidden files and thumbnails; guides for phones, SD cards and the PS Vita
+- **What are you looking for?** Choose photos, videos, audio, documents or your own mix before a scan; fewer types make the deep scan faster
+- **Hidden program files warning** when a program is recovered without its DLLs
+- **Mac app** (Apple and Intel chips) and a **Flatpak** that opens drives through the system's disk service, without running as root
 - **Check and repair after recovery** (optional): damaged photos and videos get a repaired copy
 - Fix: a file that could only be read in part was reported as recovered; resumed scans listed existing files as lost
 

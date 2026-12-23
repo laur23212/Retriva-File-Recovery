@@ -1,0 +1,33 @@
+name: Mac recovery test
+on:
+  push:
+    branches: [main, devices-and-format-recovery]
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r requirements.txt
+      - name: Delete and format on real Mac drives, then recover the files
+        run: sudo -E env PATH="$PATH" python -u tests/test_mac.py
+      - name: The window opens
+        run: |
+          python - <<'P'
+          import os, sys
+          os.environ["XDG_CONFIG_HOME"] = "/tmp/rc"
+          from retriva.config import settings
+          s = settings(); s.check_for_updates = False; s.save()
+          from PySide6.QtWidgets import QApplication
+          from PySide6.QtCore import QTimer
+          from retriva.ui import theme
+          from retriva.ui.main_window import MainWindow
+          a = QApplication([]); theme.apply(a, "light"); w = MainWindow(); w.show()
+          QTimer.singleShot(8000, lambda: (print("window OK, drives:", [d.name for d in w.pages["home"].devs]), a.quit()))
+          a.exec()
+          P

@@ -5,14 +5,14 @@
 <h1 align="center">Retriva File Recovery</h1>
 
 <p align="center">
-  <b>Free, open-source file recovery for Windows and Linux.</b><br>
+  <b>Free, open-source file recovery for Windows, Linux and Mac.</b><br>
   Recover deleted files, photos and videos · find lost partitions · image failing drives · repair broken videos and photos<br>
   <b>No account · no telemetry · no ads · works 100% offline</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/laur23212/Retriva-File-Recovery/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/laur23212/Retriva-File-Recovery?label=download&style=for-the-badge&color=3D63F5"></a>
-  <img alt="Windows | Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-6683FF?style=for-the-badge">
+  <img alt="Windows | Linux | Mac" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Mac-6683FF?style=for-the-badge">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-16A36A?style=for-the-badge">
 </p>
 
@@ -31,6 +31,8 @@
 | **Windows 10/11** (64-bit) | `Retriva-Setup-x.y.z-windows-x64.exe` | Run the installer, then search **“File Recovery”** in the Start menu |
 | Windows (no install) | `Retriva-x.y.z-windows-x64-portable.zip` | Unzip, run `Retriva.exe` |
 | **Linux** (x86-64) | `Retriva-x.y.z-linux-x64.AppImage` | `chmod +x Retriva-*.AppImage` then `sudo ./Retriva-*.AppImage` |
+| **Linux** (Flatpak) | `Retriva-x.y.z-linux-x64.flatpak` | `flatpak install --user ./Retriva-*.flatpak`; no `sudo` needed |
+| **Mac** (Apple chip / Intel) | `Retriva-x.y.z-macos-arm64.dmg` / `-x64.dmg` | Drag to Applications. The app is not signed by Apple: the first time use *System Settings › Privacy & Security › Open Anyway* |
 
 ➡️ **[Get the latest release](https://github.com/laur23212/Retriva-File-Recovery/releases/latest)**. Every release includes a `SHA256SUMS.txt` so you can verify your download.
 
@@ -175,7 +177,9 @@ Video repair needs **FFmpeg**: on Linux `sudo apt install ffmpeg` (or your distr
 |---|---|
 | Windows `.exe` installer + portable zip | `packaging\windows\build.ps1` (needs Python and [Inno Setup 6](https://jrsoftware.org/isinfo.php)) |
 | Linux AppImage | `packaging/linux/build_appimage.sh` (build on an older distro such as Ubuntu 22.04 for the widest compatibility) |
-| Both, automatically | Push a tag like `v0.1.0`. [GitHub Actions](.github/workflows/release.yml) builds everything and publishes a release with checksums |
+| Linux Flatpak | `packaging/flatpak/build_flatpak.sh` (after the AppImage) |
+| Mac `.dmg` | `packaging/macos/build.sh arm64` (or `x64`) |
+| All, automatically | Push a tag like `v0.1.0`. [GitHub Actions](.github/workflows/release.yml) builds everything and publishes a release with checksums |
 
 ## Project layout
 

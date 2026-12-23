@@ -30,4 +30,4 @@ n=0; for f in "$T"/in/*.jpg; do
   g=$(find "$T/out" -name "$(basename "$f")" | head -1); [ -n "$g" ] && cmp -s "$f" "$g" && n=$((n+1)); done
 echo "recovered with name, byte-identical: $n/40"; test $n -eq 40
 # the window opens and stays open
-timeout 15 xvfb-run -a flatpak run $ID && r=0 || r=$?; test $r -eq 124 && echo "window OK"
+timeout 25 xvfb-run -a flatpak run $ID && r=0 || r=$?; test $r -eq 124 && echo "window OK"

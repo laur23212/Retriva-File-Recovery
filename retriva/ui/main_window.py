@@ -126,6 +126,7 @@ class WhatDialog(QDialog):
     def _own(self):
         self.box.show()
         self.start.show()
+        QTimer.singleShot(0, self.adjustSize)
 
     def _go(self, groups):
         self.groups = list(groups)
