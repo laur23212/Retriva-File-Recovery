@@ -25,8 +25,9 @@ def diskpart(script):
     assert r.returncode == 0, r.stdout
 
 
-def fmt(fs):
-    r = subprocess.run(["format", "T:", f"/FS:{fs}", "/Q", "/Y", "/V:TEST"], capture_output=True,
+def fmt(fs, quick=True):
+    """Without /Q Windows writes zeros over the whole drive."""
+    r = subprocess.run(["format", "T:", f"/FS:{fs}", *(["/Q"] if quick else []), "/Y", "/V:TEST"], capture_output=True,
                        text=True, shell=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -39,14 +40,22 @@ def jpeg(i):
     return b.getvalue()
 
 
-def fill():
+def still_there(files):
+    """The truth to compare with: photos whose bytes are physically still on the drive."""
+    from retriva.core.blockio import BlockSource
+    with BlockSource("\\\\.\\T:") as src:
+        raw = b"".join(src.read(o, 16 << 20) for o in range(0, src.size, 16 << 20))
+    return {n for n, d in files.items() if raw.find(d) >= 0}
+
+
+def fill(seed):
     files = {}
     d = ROOT + "DCIM\\100TEST"
     os.makedirs(d)
     for i in range(400):
-        name, data = f"Holiday photo {i:04}.jpg", jpeg(i)
+        name, data = f"Holiday photo {i:04}.jpg", jpeg(seed * 1000 + i)
         open(os.path.join(d, name), "wb").write(data)
-        files[name] = hashlib.sha256(data).hexdigest()
+        files[name] = data
     return files
 
 
@@ -67,36 +76,45 @@ def main():
              "attach vdisk\ncreate partition primary\nassign letter=T\n")
     ok = True
     try:
-        for before, after in (("NTFS", "NTFS"), ("FAT32", "FAT32"), ("exFAT", "exFAT"),
-                              ("NTFS", "exFAT"), ("FAT32", "NTFS"), ("exFAT", "FAT32")):
-            fmt(before)
-            files = fill()
+        for n, (before, after) in enumerate((("NTFS", "NTFS"), ("FAT32", "FAT32"), ("exFAT", "exFAT"),
+                                             ("NTFS", "exFAT"), ("FAT32", "NTFS"), ("exFAT", "FAT32"))):
+            fmt(before, quick=False)
+            files = fill(n)
             subprocess.run(["powershell", "-Command", "Write-VolumeCache T"], capture_output=True)
             fmt(after)
             assert not os.path.exists(ROOT + "DCIM"), "drive should look empty"
+            left = still_there(files)
             s = scan()
             out = os.path.join(TMP, "out")
             shutil.rmtree(out, ignore_errors=True)
             recover_files([f for f in s.found if f.quality not in ("Poor", "Erased")], "\\\\.\\T:", out)
-            by_hash, named = set(), 0
+            want = {hashlib.sha256(d).hexdigest(): name for name, d in files.items()}
+            back, named, junk = set(), set(), 0
             for b, _, fs in os.walk(out):
                 for f in fs:
                     h = hashlib.sha256(open(os.path.join(b, f), "rb").read()).hexdigest()
-                    by_hash.add(h)
-                    named += files.get(f) == h
-            back = sum(h in by_hash for h in files.values())
-            in_folder = sum("100TEST" in f.path for f in s.found)
-            print(f"{before:5} -> quick format {after:5}: {back}/400 photos identical, {named}/400 with "
-                  f"their name, {in_folder} in their folder", flush=True)
-            # A new NTFS file table may overwrite the first records / clusters of the old one.
-            good = back >= 390 and named >= 150
+                    if h not in want:
+                        junk += f.lower().endswith(".jpg")
+                        continue
+                    back.add(want[h])
+                    if f == want[h]:
+                        named.add(f)
+            in_folder = sum("100TEST" in f.path and f.name in files for f in s.found)
+            print(f"{before:5} -> quick format {after:5}: {len(left)}/400 photos physically left, "
+                  f"recovered {len(back)}, with their name {len(named)}, in their folder {in_folder}, "
+                  f"wrongly shown as good {junk}", flush=True)
+            good = back >= left and len(named) >= len(left) // 3 and junk <= 4
             ok = ok and good
             if not good:
-                print("   FAILED", [(f.full_path, f.quality, f.note) for f in s.found][:8], s.message)
+                print("   missing", sorted(left - back)[:5], [
+                    (f.full_path, f.size, f.quality, f.note) for f in s.found if f.quality == "Poor"][:4])
         vols = [v for v in devices.all_volumes(devices.list_devices()) if v.mount == ROOT]
         print("listed as a drive:", bool(vols))
     finally:
-        diskpart(f'select vdisk file="{VHD}"\ndetach vdisk\n')
+        try:
+            diskpart(f'select vdisk file="{VHD}"\ndetach vdisk\n')
+        except AssertionError:
+            pass
     print("ALL PASSED" if ok else "SOME FAILED")
     return 0 if ok else 1
 
