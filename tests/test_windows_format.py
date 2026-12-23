@@ -14,8 +14,7 @@ from retriva.core.recovery import recover_files  # noqa: E402
 from retriva.core.scanner import ScanSession, ScanTarget, Scanner  # noqa: E402
 
 TMP = tempfile.mkdtemp()
-VHD = os.path.join(TMP, "fmt.vhd")
-ROOT = "T:\\"
+L, ROOT = "", ""
 
 
 def diskpart(script):
@@ -26,25 +25,18 @@ def diskpart(script):
 
 
 def new_disk(n):
-    """A fresh, zeroed disk for every round, so older rounds leave nothing behind."""
-    global VHD
-    if n:
-        detach()
-        os.remove(VHD)
-    VHD = os.path.join(TMP, f"fmt{n}.vhd")
-    diskpart(f'create vdisk file="{VHD}" maximum=400 type=fixed\nselect vdisk file="{VHD}"\n'
-             "attach vdisk\ncreate partition primary\nassign letter=T\n")
-
-
-def detach():
-    try:
-        diskpart(f'select vdisk file="{VHD}"\ndetach vdisk\n')
-    except AssertionError as e:
-        print("detach:", str(e)[-120:])
+    """A fresh, zeroed disk and drive letter for every round, so older rounds leave nothing
+    behind. The disks stay attached: the test machine is thrown away afterwards."""
+    global L, ROOT
+    L = "TUVWXY"[n]
+    ROOT = L + ":\\"
+    vhd = os.path.join(TMP, f"fmt{n}.vhd")
+    diskpart(f'create vdisk file="{vhd}" maximum=300 type=fixed\nselect vdisk file="{vhd}"\n'
+             f"attach vdisk\ncreate partition primary\nassign letter={L}\n")
 
 
 def fmt(fs):
-    r = subprocess.run(["format", "T:", f"/FS:{fs}", "/Q", "/Y", "/V:TEST"], capture_output=True,
+    r = subprocess.run(["format", L + ":", f"/FS:{fs}", "/Q", "/Y", "/V:TEST"], capture_output=True,
                        text=True, shell=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -60,7 +52,7 @@ def jpeg(i):
 def still_there(files):
     """The truth to compare with: photos whose bytes are physically still on the drive."""
     from retriva.core.blockio import BlockSource
-    with BlockSource("\\\\.\\T:") as src:
+    with BlockSource("\\\\.\\" + L + ":") as src:
         raw = b"".join(src.read(o, 16 << 20) for o in range(0, src.size, 16 << 20))
     return {n for n, d in files.items() if raw.find(d) >= 0}
 
@@ -77,7 +69,7 @@ def fill(seed):
 
 
 def scan():
-    s = ScanSession(ScanTarget(kind="volume", title="R", raw_path="\\\\.\\T:", mount=ROOT))
+    s = ScanSession(ScanTarget(kind="volume", title="R", raw_path="\\\\.\\" + L + ":", mount=ROOT))
     sc = Scanner(s, on_found=lambda b: None, on_done=lambda s: None)
     sc.run()
     assert not sc.error, sc.error
@@ -90,44 +82,41 @@ def main():
     for f in ("NTFS", "ReFS"):
         subprocess.run(["fsutil", "behavior", "set", "DisableDeleteNotify", f, "1"], capture_output=True)
     ok = True
-    try:
-        for n, (before, after) in enumerate((("NTFS", "NTFS"), ("FAT32", "FAT32"), ("exFAT", "exFAT"),
-                                             ("NTFS", "exFAT"), ("FAT32", "NTFS"), ("exFAT", "FAT32"))):
-            new_disk(n)
-            fmt(before)
-            files = fill(n)
-            subprocess.run(["powershell", "-Command", "Write-VolumeCache T"], capture_output=True)
-            fmt(after)
-            assert not os.path.exists(ROOT + "DCIM"), "drive should look empty"
-            left = still_there(files)
-            s = scan()
-            out = os.path.join(TMP, "out")
-            shutil.rmtree(out, ignore_errors=True)
-            recover_files([f for f in s.found if f.quality not in ("Poor", "Erased")], "\\\\.\\T:", out)
-            want = {hashlib.sha256(d).hexdigest(): name for name, d in files.items()}
-            back, named, junk = set(), set(), 0
-            for b, _, fs in os.walk(out):
-                for f in fs:
-                    h = hashlib.sha256(open(os.path.join(b, f), "rb").read()).hexdigest()
-                    if h not in want:
-                        junk += f.lower().endswith(".jpg")
-                        continue
-                    back.add(want[h])
-                    if f == want[h]:
-                        named.add(f)
-            in_folder = sum("100TEST" in f.path and f.name in files for f in s.found)
-            print(f"{before:5} -> quick format {after:5}: {len(left)}/400 photos physically left, "
-                  f"recovered {len(back)}, with their name {len(named)}, in their folder {in_folder}, "
-                  f"wrongly shown as good {junk}", flush=True)
-            good = back >= left and len(named) >= len(left) // 3 and junk <= 4
-            ok = ok and good
-            if not good:
-                print("   missing", sorted(left - back)[:5], [
-                    (f.full_path, f.size, f.quality, f.note) for f in s.found if f.quality == "Poor"][:4])
-        vols = [v for v in devices.all_volumes(devices.list_devices()) if v.mount == ROOT]
-        print("listed as a drive:", bool(vols))
-    finally:
-        detach()
+    for n, (before, after) in enumerate((("NTFS", "NTFS"), ("FAT32", "FAT32"), ("exFAT", "exFAT"),
+                                         ("NTFS", "exFAT"), ("FAT32", "NTFS"), ("exFAT", "FAT32"))):
+        new_disk(n)
+        fmt(before)
+        files = fill(n)
+        subprocess.run(["powershell", "-Command", "Write-VolumeCache " + L], capture_output=True)
+        fmt(after)
+        assert not os.path.exists(ROOT + "DCIM"), "drive should look empty"
+        left = still_there(files)
+        s = scan()
+        out = os.path.join(TMP, "out")
+        shutil.rmtree(out, ignore_errors=True)
+        recover_files([f for f in s.found if f.quality not in ("Poor", "Erased")], "\\\\.\\" + L + ":", out)
+        want = {hashlib.sha256(d).hexdigest(): name for name, d in files.items()}
+        back, named, junk = set(), set(), 0
+        for b, _, fs in os.walk(out):
+            for f in fs:
+                h = hashlib.sha256(open(os.path.join(b, f), "rb").read()).hexdigest()
+                if h not in want:
+                    junk += f.lower().endswith(".jpg")
+                    continue
+                back.add(want[h])
+                if f == want[h]:
+                    named.add(f)
+        in_folder = sum("100TEST" in f.path and f.name in files for f in s.found)
+        print(f"{before:5} -> quick format {after:5}: {len(left)}/400 photos physically left, "
+              f"recovered {len(back)}, with their name {len(named)}, in their folder {in_folder}, "
+              f"wrongly shown as good {junk}", flush=True)
+        good = back >= left and len(named) >= len(left) // 3 and junk <= 4
+        ok = ok and good
+        if not good:
+            print("   missing", sorted(left - back)[:5], [
+                (f.full_path, f.size, f.quality, f.note) for f in s.found if f.quality == "Poor"][:4])
+    vols = [v for v in devices.all_volumes(devices.list_devices()) if v.mount == ROOT]
+    print("listed as a drive:", bool(vols))
     print("ALL PASSED" if ok else "SOME FAILED")
     return 0 if ok else 1
 
