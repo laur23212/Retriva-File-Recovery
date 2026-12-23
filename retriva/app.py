@@ -43,15 +43,15 @@ def main(argv=None):
     app.setApplicationName(APP_NAME)
     from . import DISPLAY_NAME
     app.setApplicationDisplayName(DISPLAY_NAME)
-    app.setDesktopFileName("retriva")
+    app.setDesktopFileName(os.environ.get("FLATPAK_ID") or "retriva")
     app.setOrganizationName(APP_NAME)
     app.setWindowIcon(app_icon())
     app.setStyle("Fusion")
     from PySide6.QtGui import QFont
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Inter", "Cantarell", "Noto Sans",
+    f.setFamilies([".AppleSystemUIFont"] if sys.platform == "darwin" else ["Segoe UI Variable Text", "Segoe UI", "Inter", "Cantarell", "Noto Sans",
                    "Ubuntu", "DejaVu Sans"])
-    f.setPointSizeF(9.5 if sys.platform == "win32" else 10)
+    f.setPointSizeF({"win32": 9.5, "darwin": 13}.get(sys.platform, 10))
     app.setFont(f)
     theme.apply(app, settings().theme)
     w = MainWindow()

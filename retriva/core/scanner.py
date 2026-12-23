@@ -73,6 +73,7 @@ class ScanTarget:
     fs: str = ""
     media_only: bool = False   # Enhanced (photo/video) recovery
     deep: bool = True
+    groups: list = field(default_factory=list)   # look only for these file groups (empty = all)
 
     def to_json(self):
         return self.__dict__.copy()
@@ -617,8 +618,12 @@ class Scanner(threading.Thread):
             if (off, fs) not in self.hits.boot:
                 self.hits.boot.append((off, fs))
 
+        types = st.carve_types or None
+        if self.s.target.groups:
+            from .signatures import keys_for
+            types = keys_for(self.s.target.groups)
         car = Carver(self.src, self.ctl, self.next_id, self.emit,
-                     types=st.carve_types or None, known_starts=known, start=self.s.carve_pos,
+                     types=types, known_starts=known, start=self.s.carve_pos,
                      media_only=self.s.target.media_only,
                      on_boot_sector=None if self.s.target.media_only else boot,
                      meta=None if self.s.target.media_only else self.hits,

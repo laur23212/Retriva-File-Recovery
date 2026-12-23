@@ -169,7 +169,7 @@ class HomePage(QWidget):
         b = button("Restart as administrator", "Primary", "shield-check-outline")
         b.clicked.connect(self._elevate)
         ab.addWidget(b)
-        self.admin_bar.setVisible(not devices.is_admin())
+        self.admin_bar.setVisible(not devices.can_read_drives())
         lay.addWidget(self.admin_bar)
         self.sections = QVBoxLayout()
         self.sections.setSpacing(8)

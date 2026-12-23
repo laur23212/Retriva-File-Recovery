@@ -37,7 +37,9 @@ def _tool(name: str) -> str | None:
         p = os.path.join(d, exe)
         if os.path.isfile(p):
             return p
-    return shutil.which(name)
+    return shutil.which(name) or next(         # Mac apps do not see the Homebrew folders
+        (p for p in (f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}")
+         if sys.platform == "darwin" and os.path.isfile(p)), None)
 
 
 def ffmpeg_path():

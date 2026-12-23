@@ -55,13 +55,17 @@ def _get(url: str, timeout=15) -> bytes:
 
 
 def install_kind() -> str:
-    """How Retriva is installed: 'appimage', 'win-installer', 'win-portable' or 'source'."""
+    """How Retriva is installed: 'appimage', 'win-installer', 'win-portable', 'mac', 'flatpak' or 'source'."""
+    if os.environ.get("FLATPAK_ID"):
+        return "flatpak"          # has no internet access; updated by installing a new file
     if os.environ.get("APPIMAGE"):
         return "appimage"
     if getattr(sys, "frozen", False) and IS_WIN:
         exe_dir = os.path.dirname(sys.executable)
         return "win-installer" if os.path.exists(os.path.join(exe_dir, "unins000.exe")) \
             else "win-portable"
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        return "mac"              # shown as a link to the download page
     return "source"
 
 
@@ -105,7 +109,7 @@ def check(force=False) -> UpdateInfo | None:
 
 def due() -> bool:
     st = settings()
-    return bool(st.check_for_updates) and time.time() - st.last_update_check > 20 * 3600
+    return install_kind() != "flatpak" and bool(st.check_for_updates) and time.time() - st.last_update_check > 20 * 3600
 
 
 def download(info: UpdateInfo, progress=None, cancelled=None) -> str:

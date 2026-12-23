@@ -10,3 +10,5 @@ venv/
 ffmpeg/
 .idea/
 .vscode/
+packaging/flatpak/files/
+.flatpak-builder/

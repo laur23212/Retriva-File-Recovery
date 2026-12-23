@@ -4,18 +4,20 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton,
                                QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, DISPLAY_NAME, __version__
 from ..config import GITHUB_REPO, settings
 from ..core import updater
+from ..core.models import GROUPS
 from ..core.scanner import ScanSession, ScanTarget
+from ..core.signatures import GROUP_KEYS
 from . import theme
 from .pages import (AboutPage, DiskImagePage, HomePage, RepairPage, SessionsPage, SettingsPage)
-from .results import ResultsPage
-from .widgets import app_icon, button, label, logo_pixmap
+from .results import GROUP_LABEL, ResultsPage
+from .widgets import QuickCard, app_icon, button, label, logo_pixmap
 
 NAV = [
     ("RECOVER", None, None),
@@ -65,6 +67,69 @@ class FirstRunDialog(QDialog):
         b = button("Get started", "Primary")
         b.clicked.connect(self.accept)
         lay.addWidget(b, 0, Qt.AlignRight)
+
+
+class WhatDialog(QDialog):
+    """What are you looking for?"""
+    CHOICES = [("Everything", "All file types. Best if you are not sure", "file-search-outline", []),
+               ("Photos", "JPG, PNG, HEIC, camera RAW…", "image-outline", ["Photo"]),
+               ("Videos", "MP4, MOV, MKV, AVI…", "movie-outline", ["Video"]),
+               ("Audio", "MP3, WAV, M4A, OGG…", "music-note-outline", ["Audio"]),
+               ("Documents", "PDF, Word, Excel, PowerPoint…", "file-document-outline", ["Document"])]
+
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.groups: list[str] = []
+        self.setWindowTitle(title)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(26, 22, 26, 20)
+        lay.setSpacing(12)
+        lay.addWidget(label("What are you looking for?", "H1"))
+        t = label("Looking for one kind of file makes the deep scan faster, most of all on fast "
+                  "drives. If you need something else later, you have to scan again.", "Muted", wrap=True)
+        lay.addWidget(t)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        for i, (name, sub, icon, groups) in enumerate(self.CHOICES):
+            c = QuickCard(name, sub, icon)
+            c.clicked.connect(lambda g=groups: self._go(g))
+            grid.addWidget(c, i // 2, i % 2)
+        own = QuickCard("Choose types…", "Pick two or more kinds of files", "format-list-checks")
+        own.pill.setText("Choose")
+        own.clicked.connect(self._own)
+        grid.addWidget(own, 2, 1)
+        lay.addLayout(grid)
+        self.box = QWidget()
+        bl = QGridLayout(self.box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        self.checks = {}
+        for i, g in enumerate(x for x in GROUPS if x in GROUP_KEYS):
+            cb = QCheckBox(GROUP_LABEL[g])
+            cb.toggled.connect(lambda _: self.start.setEnabled(
+                any(c.isChecked() for c in self.checks.values())))
+            bl.addWidget(cb, i // 4, i % 4)
+            self.checks[g] = cb
+        self.box.hide()
+        lay.addWidget(self.box)
+        row = QHBoxLayout()
+        row.addStretch()
+        b = button("Cancel")
+        b.clicked.connect(self.reject)
+        row.addWidget(b)
+        self.start = button("Start scan", "Primary")
+        self.start.setEnabled(False)
+        self.start.hide()
+        self.start.clicked.connect(lambda: self._go([g for g, c in self.checks.items() if c.isChecked()]))
+        row.addWidget(self.start)
+        lay.addLayout(row)
+
+    def _own(self):
+        self.box.show()
+        self.start.show()
+
+    def _go(self, groups):
+        self.groups = list(groups)
+        self.accept()
 
 
 class _UpdateCheck(QThread):
@@ -190,7 +255,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(p)
         self.stack.addWidget(self.results)
         for k in ("home", "media", "images"):
-            self.pages[k].scan.connect(self.start_scan)
+            self.pages[k].scan.connect(self.ask_scan)
         self.pages["sessions"].open_session.connect(self.open_session)
         self.pages["settings"].theme_changed.connect(self.set_theme)
         self.pages["settings"].check_updates.connect(lambda: self.check_updates(force=True))
@@ -300,6 +365,15 @@ class MainWindow(QMainWindow):
         self._refresh_icons()
 
     # --------------------------------------------------------------- scans
+    def ask_scan(self, target: ScanTarget, device=None):
+        """Drives and images: ask what to look for first (fewer types = faster deep scan)."""
+        if target.kind in ("volume", "disk", "image") and target.deep and not target.media_only:
+            d = WhatDialog(self, target.title)
+            if d.exec() != QDialog.Accepted:
+                return
+            target.groups = d.groups
+        self.start_scan(target, device)
+
     def start_scan(self, target: ScanTarget, device=None):
         if self.results.scanning():
             if QMessageBox.question(self, "Scan running", "Another scan is running. Stop it and "
@@ -325,7 +399,7 @@ class MainWindow(QMainWindow):
 
     def _deep_from_folder(self, t: ScanTarget):
         if t.raw_path:
-            self.start_scan(ScanTarget(kind="volume", title=t.mount or t.raw_path,
+            self.ask_scan(ScanTarget(kind="volume", title=t.mount or t.raw_path,
                                        raw_path=t.raw_path, mount=t.mount, fs=t.fs))
 
     # ---------------------------------------------------------- theme
@@ -346,7 +420,7 @@ class MainWindow(QMainWindow):
             self.stack.insertWidget(0, new[k])
         self.pages = new
         for k in ("home", "media", "images"):
-            new[k].scan.connect(self.start_scan)
+            new[k].scan.connect(self.ask_scan)
         self._refresh_icons()
         if on_results:
             self.stack.setCurrentWidget(self.results)
@@ -368,7 +442,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------- startup
     def _startup(self):
         st = settings()
-        if st.check_for_updates is None:
+        if st.check_for_updates is None and updater.install_kind() != "flatpak":
             d = FirstRunDialog(self)
             d.exec()
             st.check_for_updates = d.chk.isChecked()
@@ -385,7 +459,11 @@ class MainWindow(QMainWindow):
     def _update_result(self, info, force):
         self.pages["settings"]._refresh_last()
         if info is None:
-            if force:
+            if force and updater.install_kind() == "flatpak":
+                QMessageBox.information(self, "Updates", "This Flatpak version has no internet access, "
+                                        "so it cannot check. New versions are on "
+                                        f"github.com/{GITHUB_REPO}/releases")
+            elif force:
                 msg = ("You have the latest version." if "YOUR-GITHUB-USER" not in GITHUB_REPO else
                        "Update source not configured yet (set GITHUB_REPO in retriva/config.py).")
                 QMessageBox.information(self, "Updates", msg)

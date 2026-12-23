@@ -161,7 +161,7 @@ def _linux_trash_dirs(mounts: list[str]) -> list[Path]:
         pw = pwd.getpwnam(user)
         home, uid = Path(pw.pw_dir), pw.pw_uid
     data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
-    if user:
+    if user or os.environ.get("FLATPAK_ID"):
         data_home = home / ".local/share"
     dirs = [data_home / "Trash"]
     for m in mounts:
@@ -198,6 +198,27 @@ def linux_trash(mounts: list[str], next_id, only_under: str | None = None) -> li
     return out
 
 
+def mac_trash(mounts: list[str], next_id, only_under=None) -> list[FoundFile]:
+    """macOS keeps no readable record of the original folder: list the files as they are."""
+    out: list[FoundFile] = []
+    if only_under:
+        return out
+    home, uid = Path.home(), os.getuid()
+    user = os.environ.get("SUDO_USER")
+    if user and os.geteuid() == 0:
+        import pwd
+        home, uid = Path(pwd.getpwnam(user).pw_dir), pwd.getpwnam(user).pw_uid
+    dirs = [home / ".Trash"] if mounts in ([], ["/"]) else []
+    for t in dirs + [Path(m) / ".Trashes" / str(uid) for m in mounts]:
+        try:
+            items = [p for p in t.iterdir() if p.name != ".DS_Store"]
+        except OSError:
+            continue
+        for p in items:
+            _add_tree(p, "", p.name, None, next_id, out)
+    return out
+
+
 def scan_trash(next_id, mounts: list[str] | None = None, only_under: str | None = None):
     if IS_WIN:
         roots = mounts or [f"{d}:\\" for d in "CDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{d}:\\")]
@@ -206,4 +227,6 @@ def scan_trash(next_id, mounts: list[str] | None = None, only_under: str | None 
             ou = only_under.replace("\\", "/").rstrip("/").lower()
             res = [f for f in res if (f.path.lower().lstrip("/") + "/").startswith(ou.lstrip("/") + "/")]
         return res
+    if sys.platform == "darwin":
+        return mac_trash(mounts or ["/"], next_id, only_under)
     return linux_trash(mounts or ["/"], next_id, only_under)

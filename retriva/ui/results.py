@@ -832,6 +832,7 @@ class ResultsPage(QWidget):
         self.filters = self._no_filters()
         self.hidden_groups = set(settings().hidden_groups)
         self.hidden_exts: set[str] = set()
+        self.own_groups = False
         self._build()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -1121,6 +1122,15 @@ class ResultsPage(QWidget):
         self.tabs.setCurrentIndex(0)
         self._thumb_pending.clear()
         self.search.clear()
+        # Scan for certain types: show those, without changing the saved choice.
+        want = session.target.groups
+        self.own_groups = bool(want)
+        self.hidden_groups = {g for g in GROUPS if g not in want} if want \
+            else set(settings().hidden_groups)
+        for g, c in self.chips.items():
+            c.blockSignals(True)
+            c.setChecked(g not in self.hidden_groups)
+            c.blockSignals(False)
         self._apply_filters()                 # hidden file types apply from the first result
         t = session.target
         icon = {"trash": "delete-restore", "folder": "folder-search-outline", "image": "disc",
@@ -1220,7 +1230,10 @@ class ResultsPage(QWidget):
         extra = f"Took {mins}m {secs:02d}s"
         off = sum(1 for f in self.model.all if f.group in self.hidden_groups
                   and f.quality not in BAD_QUALITY)
-        if off:
+        if s.target.groups:
+            extra += " · Searched only for " + ", ".join(
+                GROUP_LABEL[g].replace("&&", "&").lower() for g in s.target.groups)
+        elif off:
             extra += f" · {off:,} more in the file types that are switched off"
         if s.message and s.target.kind == "phone":
             extra = s.message
@@ -1689,9 +1702,10 @@ class ResultsPage(QWidget):
         self._save_groups()
 
     def _save_groups(self):
-        st = settings()
-        st.hidden_groups = sorted(self.hidden_groups)
-        st.save()
+        if not self.own_groups:
+            st = settings()
+            st.hidden_groups = sorted(self.hidden_groups)
+            st.save()
         self._filters_changed()
 
     def _toggle_ext(self, ext, on):
@@ -1850,10 +1864,52 @@ class ResultsPage(QWidget):
             self.refresh_timer.start(1500)
 
     # ------------------------------------------------------------ recover
+    def hidden_program_files(self, files) -> list[FoundFile]:
+        """Switched-off files that belong to a program whose folder is being recovered.
+        Without its DLLs and other parts, a recovered program does not start."""
+        if self.own_groups or self.chk_recovered.isChecked():
+            return []
+        ok, picked = self._base_pred(), {f.id for f in files}
+        by_dir = self.model.dir_files
+        whole = set()                     # folders of which every visible file was picked
+        for k in {folder_key(f) for f in files}:
+            if k and all(f.id in picked for f in by_dir[k] if ok(f)):
+                whole.add(k)
+
+        def program(k):
+            return any(f.ext in ("exe", "dll", "so") for f in by_dir[k])
+        roots = {k for k in whole if program(k)}
+        out = []
+        for k, inside in by_dir.items():
+            if any(k == r or k.startswith(r + "/") for r in roots):
+                out += [f for f in inside if f.id not in picked and not ok(f)
+                        and f.quality not in BAD_QUALITY]
+        return out
+
+    def _with_program_files(self, files):
+        extra = self.hidden_program_files(files)
+        if not extra:
+            return files
+        m = QMessageBox(QMessageBox.Question, "Hidden program files",
+                        f"You are recovering a program, but {len(extra):,} of its files are hidden "
+                        "by the file type switches (such as DLLs). Without them the program will "
+                        "probably not start.\n\nInclude them?", parent=self)
+        yes = m.addButton("Include them", QMessageBox.AcceptRole)
+        m.addButton("Only what I ticked", QMessageBox.DestructiveRole)
+        cancel = m.addButton(QMessageBox.Cancel)
+        m.setDefaultButton(yes)
+        m.exec()
+        if m.clickedButton() is cancel:
+            return None
+        return files + extra if m.clickedButton() is yes else files
+
     def _recover(self, files=None):
         files = files if isinstance(files, list) else self.model.checked_files()
         if not files:
             QMessageBox.information(self, "Recover", "Tick the files or folders you want to recover first.")
+            return
+        files = self._with_program_files(files)
+        if files is None:
             return
         st = settings()
         dest = QFileDialog.getExistingDirectory(self, "Choose where to save recovered files",

@@ -105,4 +105,4 @@ def open_folder(path: str):
     if sys.platform == "win32":
         os.startfile(path)  # noqa
     else:
-        subprocess.Popen(["xdg-open", path])
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])

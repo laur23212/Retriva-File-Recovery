@@ -1,0 +1,39 @@
+# Packs the PyInstaller build (dist/Retriva) as a Flatpak. Drives are opened through the
+# UDisks2 system service, which asks for the password; there is no network access.
+id: io.github.laur23212.Retriva
+runtime: org.freedesktop.Platform
+runtime-version: "25.08"
+sdk: org.freedesktop.Sdk
+command: retriva
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=host            # read disk images, save recovered files anywhere
+  - --filesystem=/run/media
+  - --filesystem=xdg-run/gvfs    # phones mounted by the desktop
+  - --system-talk-name=org.freedesktop.UDisks2
+build-options:
+  strip: false
+  no-debuginfo: true
+modules:
+  - name: retriva
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/retriva /app/bin
+      - cp -a . /app/lib/retriva/
+      - ln -s /app/lib/retriva/Retriva /app/bin/retriva
+    sources:
+      - type: dir
+        path: ../../dist/Retriva
+  - name: desktop
+    buildsystem: simple
+    build-commands:
+      - install -Dm644 io.github.laur23212.Retriva.desktop -t /app/share/applications
+      - install -Dm644 io.github.laur23212.Retriva.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 retriva-256.png /app/share/icons/hicolor/256x256/apps/io.github.laur23212.Retriva.png
+    sources:
+      - type: dir
+        path: files

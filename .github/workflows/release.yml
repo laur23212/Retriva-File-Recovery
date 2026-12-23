@@ -1,5 +1,6 @@
-# Builds the Windows installer/portable zip and the Linux AppImage, then publishes a
-# GitHub Release with SHA256SUMS.txt (used by the in-app updater to verify downloads).
+# Builds the Windows installer/portable zip, the Linux AppImage and Flatpak and the Mac
+# disk images, tests the Mac and Flatpak ones on a real drive, then publishes a GitHub
+# Release (only from main or a tag; on other branches it is a trial build) with SHA256SUMS.txt (used by the in-app updater to verify downloads).
 #
 # Start it either way:
 #   * GitHub -> Actions -> Release -> "Run workflow" (version is read from retriva/__init__.py)
@@ -44,13 +45,62 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y libfuse2 libegl1 libxkbcommon0
           ./packaging/linux/build_appimage.sh
+          tar -C dist -cf dist/retriva-linux.tar Retriva
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: dist/*.AppImage
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-folder
+          path: dist/retriva-linux.tar
+
+  flatpak:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-folder
+          path: dist
+      - name: Build Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder udisks2 dosfstools mtools ffmpeg xvfb
+          ./packaging/flatpak/build_flatpak.sh
+      - name: Test it on a formatted drive, as a normal user
+        run: ./packaging/flatpak/test_flatpak.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+
+  mac:
+    strategy:
+      matrix:
+        include:
+          - {os: macos-15, arch: arm64}
+          - {os: macos-15-intel, arch: x64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: ./packaging/macos/build.sh ${{ matrix.arch }}
+      - name: Test it on a formatted drive
+        run: sudo -E env PATH="$PATH" python tests/test_mac.py dist/Retriva.app/Contents/MacOS/Retriva
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: dist/*.dmg
+
   publish:
-    needs: [windows, linux]
+    needs: [windows, linux, flatpak, mac]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +111,7 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - run: rm -f out/retriva-linux.tar
       - name: Checksums
         run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
@@ -69,4 +120,4 @@ jobs:
           name: Retriva File Recovery ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || steps.v.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: out/*
-          generate_release_notes: true
+          body_path: docs/release-notes.md

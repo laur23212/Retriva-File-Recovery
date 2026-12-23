@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.laur23212.Retriva</id>
+  <name>Retriva File Recovery</name>
+  <summary>Recover deleted files, photos and videos</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.laur23212"><name>laur23212</name></developer>
+  <description>
+    <p>Free, open-source file recovery that works offline. Finds deleted files on drives, USB sticks and memory cards, also after a quick format, and repairs damaged photos and videos.</p>
+  </description>
+  <launchable type="desktop-id">io.github.laur23212.Retriva.desktop</launchable>
+  <url type="homepage">https://github.com/laur23212/Retriva-File-Recovery</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="@VERSION@" date="@DATE@"/></releases>
+</component>

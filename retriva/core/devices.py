@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
 
 @dataclass
@@ -162,9 +163,73 @@ def _windows_devices() -> list[Device]:
     return disks
 
 
+# ---------------------------------------------------------------- macOS ----
+def _mac_devices() -> list[Device]:
+    import plistlib
+
+    def du(*args) -> dict:
+        out = subprocess.run(["diskutil", *args], capture_output=True, timeout=30).stdout
+        try:
+            return plistlib.loads(out)
+        except Exception:
+            return {}
+
+    def mk(dev_id: str, kind: str) -> Device | None:
+        i = du("info", "-plist", dev_id)
+        if not i:
+            return None
+        mount, used = i.get("MountPoint") or "", None
+        if mount:
+            try:
+                used = shutil.disk_usage(mount).used
+            except OSError:
+                pass
+        fs = {"exfat": "exFAT", "msdos": "FAT", "ntfs": "NTFS", "apfs": "APFS",
+              "hfs": "HFS+"}.get(i.get("FilesystemType") or "", "")
+        return Device(id=dev_id, name=dev_id, raw_path="/dev/r" + dev_id,
+                      size=int(i.get("TotalSize") or i.get("Size") or 0), used=used, fs=fs,
+                      label=i.get("VolumeName") or "", mount=mount, kind=kind,
+                      removable=bool(i.get("RemovableMediaOrExternalDevice")
+                                     or i.get("Internal") is False),
+                      model=i.get("MediaName") or "")
+    disks = []
+    for d in du("list", "-plist", "physical").get("AllDisksAndPartitions", []) or \
+            du("list", "-plist").get("AllDisksAndPartitions", []):
+        disk = mk(d["DeviceIdentifier"], "disk")
+        if disk is None:
+            continue
+        for p in d.get("Partitions", []):
+            v = mk(p["DeviceIdentifier"], "volume")
+            if v is not None and p.get("Content") not in ("EFI", "Apple_APFS_ISC", "Apple_APFS_Recovery"):
+                v.removable = v.removable or disk.removable
+                disk.children.append(v)
+        if not disk.children and disk.fs:
+            disk.children.append(mk(d["DeviceIdentifier"], "volume"))
+        disks.append(disk)
+    # Mounted disk images are not "physical" but can be scanned as well.
+    seen = {d.id for d in disks}
+    for d in du("list", "-plist", "virtual").get("AllDisksAndPartitions", []):
+        if d["DeviceIdentifier"] in seen or "APFSVolumes" in d:
+            continue
+        disk = mk(d["DeviceIdentifier"], "disk")
+        if disk is not None:
+            disk.children = [v for v in (mk(p["DeviceIdentifier"], "volume")
+                                         for p in d.get("Partitions", [])) if v is not None]
+            if not disk.children and disk.fs:
+                disk.children.append(mk(d["DeviceIdentifier"], "volume"))
+            disks.append(disk)
+    return disks
+
+
 def list_devices() -> list[Device]:
     """Return physical disks with their volumes as children."""
     try:
+        if IS_MAC:
+            return _mac_devices()
+        if not IS_WIN:
+            from . import udisks
+            if udisks.FLATPAK:
+                return udisks.list_devices()
         return _windows_devices() if IS_WIN else _linux_devices()
     except Exception:
         return []
@@ -234,6 +299,16 @@ def desktop_folder() -> str:
     return p if os.path.isdir(p) else os.path.expanduser("~")
 
 
+def can_read_drives() -> bool:
+    """Drives can be opened: as administrator/root, or through the desktop's disk service."""
+    if is_admin():
+        return True
+    if sys.platform == "linux":
+        from . import udisks
+        return udisks.available()
+    return False
+
+
 def is_admin() -> bool:
     if IS_WIN:
         try:
@@ -252,6 +327,16 @@ def relaunch_elevated() -> bool:
         params = " ".join(f'"{a}"' for a in args[1:])
         r = ctypes.windll.shell32.ShellExecuteW(None, "runas", args[0], params, None, 1)
         return r > 32
+    if IS_MAC:
+        import shlex
+        cmd = " ".join(shlex.quote(a) for a in
+                       ["env", f"SUDO_USER={os.environ.get('USER', '')}",
+                        f"PYTHONPATH={os.environ.get('PYTHONPATH', '')}", *args])
+        script = f"cd {shlex.quote(os.getcwd())} && {cmd} >/dev/null 2>&1 &"
+        script = script.replace("\\", "\\\\").replace('"', '\\"')
+        r = subprocess.run(["osascript", "-e",
+                            f'do shell script "{script}" with administrator privileges'])
+        return r.returncode == 0
     exe = os.environ.get("APPIMAGE") or args[0]
     if os.environ.get("APPIMAGE"):
         args = [exe]

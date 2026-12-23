@@ -9,12 +9,14 @@ description = "Free, open-source data recovery for Windows and Linux - a private
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
-dependencies = ["PySide6>=6.6", "qtawesome>=1.3", "numpy>=1.24", "Pillow>=10.0"]
+dependencies = ["PySide6>=6.6", "qtawesome>=1.3", "numpy>=1.24", "Pillow>=10.0",
+                "jeepney>=0.8; sys_platform == 'linux'"]
 keywords = ["data recovery", "file recovery", "undelete", "ntfs", "exfat", "fat32", "file carving", "video repair"]
 classifiers = [
   "License :: OSI Approved :: MIT License",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
   "Environment :: X11 Applications :: Qt",
   "Topic :: System :: Recovery Tools",
 ]

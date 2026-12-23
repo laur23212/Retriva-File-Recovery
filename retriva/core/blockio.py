@@ -15,6 +15,7 @@ import threading
 import time
 
 IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
 
 class SourceError(Exception):
@@ -136,11 +137,23 @@ class BlockSource:
                 self._fd = -1
             else:
                 flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                self._fd = os.open(p, flags)
+                try:
+                    self._fd = os.open(p, flags)
+                except OSError:
+                    if sys.platform != "linux" or not p.startswith("/dev/"):
+                        raise
+                    # Not root, or inside a Flatpak: ask the desktop's disk service.
+                    from . import udisks
+                    try:
+                        self._fd = udisks.open_device(p)
+                    except Exception as e:
+                        raise PermissionError(errno.EACCES, str(e), p) from e
         except PermissionError as e:
             raise SourceError(
                 "Permission denied. Raw disk access needs administrator rights "
-                "(Windows: run as administrator; Linux: run as root).") from e
+                "(Windows: run as administrator; Linux: run as root)."
+                + (" On a Mac, also allow Retriva under System Settings > Privacy & Security > "
+                   "Full Disk Access." if IS_MAC else "")) from e
         except OSError as e:
             raise SourceError(f"Cannot open {p}: {e}") from e
 
@@ -152,11 +165,19 @@ class BlockSource:
             try:
                 import stat
                 st = os.fstat(self._fd)
-                self.is_device = stat.S_ISBLK(st.st_mode)
+                self.is_device = stat.S_ISBLK(st.st_mode) or (IS_MAC and stat.S_ISCHR(st.st_mode))
             except Exception:
                 pass
-            self.size = os.lseek(self._fd, 0, os.SEEK_END)
-            if self.is_device and not IS_WIN:
+            if self.is_device and IS_MAC:          # seeking to the end of a Mac disk gives 0
+                import fcntl
+                import struct
+                b = fcntl.ioctl(self._fd, 0x40046418, b"\0" * 4)       # DKIOCGETBLOCKSIZE
+                n = fcntl.ioctl(self._fd, 0x40086419, b"\0" * 8)       # DKIOCGETBLOCKCOUNT
+                self.sector_size = struct.unpack("I", b)[0] or 512
+                self.size = struct.unpack("Q", n)[0] * self.sector_size
+            else:
+                self.size = os.lseek(self._fd, 0, os.SEEK_END)
+            if self.is_device and not IS_WIN and not IS_MAC:
                 try:
                     import fcntl
                     import struct
@@ -210,6 +231,9 @@ class BlockSource:
             time.sleep(2)
             try:
                 self.close()
+                if sys.platform == "linux":
+                    from . import udisks
+                    udisks.forget(self.path)
                 self._open()
                 if self.on_wait:
                     self.on_wait("")

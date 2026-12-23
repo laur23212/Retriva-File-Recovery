@@ -1110,3 +1110,13 @@ SIGNATURES: list[Signature] = [
 ]
 
 SIG_BY_KEY = {s.key: s for s in SIGNATURES}
+
+# Which signatures can hold files of a group (see GROUPS in models.py)
+GROUP_KEYS = {
+    "Photo": "jpg png gif bmp riff tiff tiffbe psd mp4", "Video": "mp4 mkv riff asf flv ts m2ts mpg mxf ogg",
+    "Audio": "mp3 riff aiff ogg asf mp4", "Document": "pdf zip ole rtf", "Archive": "zip rar 7z gz",
+    "Email": "pst ole", "Database": "sqlite", "Program": "exe zip"}
+
+
+def keys_for(groups) -> list[str]:
+    return sorted({k for g in groups for k in GROUP_KEYS.get(g, "").split()})
