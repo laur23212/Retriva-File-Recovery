@@ -79,6 +79,7 @@ jobs:
 
   mac:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - {os: macos-15, arch: arm64}

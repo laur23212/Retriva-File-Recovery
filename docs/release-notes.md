@@ -24,6 +24,7 @@ Retriva now brings back files **after a quick format**, with their original name
 
 ## Good to know
 - **SSDs** usually erase deleted or formatted data within seconds. No program can bring that back
+- **Formatting on a Mac** can clear a drive that supports it, as an SSD does. Then nothing is left to recover. Deleted files on USB sticks and cards come back normally
 - **Mac's own disks (APFS, HFS+) and Linux ext4** only get a deep scan: no original names, and existing files are listed too. USB sticks and SD cards work fully
 - **Phones:** deleted files inside a phone are encrypted and can't be recovered. A phone's SD card in a card reader can be scanned
 - Phone and PS Vita support has been tested with simulated devices only. Reports are welcome

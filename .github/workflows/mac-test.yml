@@ -1,7 +1,7 @@
 name: Mac recovery test
 on:
   push:
-    branches: [main, devices-and-format-recovery]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
