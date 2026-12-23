@@ -25,9 +25,26 @@ def diskpart(script):
     assert r.returncode == 0, r.stdout
 
 
-def fmt(fs, quick=True):
-    """Without /Q Windows writes zeros over the whole drive."""
-    r = subprocess.run(["format", "T:", f"/FS:{fs}", *(["/Q"] if quick else []), "/Y", "/V:TEST"], capture_output=True,
+def new_disk(n):
+    """A fresh, zeroed disk for every round, so older rounds leave nothing behind."""
+    global VHD
+    if n:
+        detach()
+        os.remove(VHD)
+    VHD = os.path.join(TMP, f"fmt{n}.vhd")
+    diskpart(f'create vdisk file="{VHD}" maximum=400 type=fixed\nselect vdisk file="{VHD}"\n'
+             "attach vdisk\ncreate partition primary\nassign letter=T\n")
+
+
+def detach():
+    try:
+        diskpart(f'select vdisk file="{VHD}"\ndetach vdisk\n')
+    except AssertionError as e:
+        print("detach:", str(e)[-120:])
+
+
+def fmt(fs):
+    r = subprocess.run(["format", "T:", f"/FS:{fs}", "/Q", "/Y", "/V:TEST"], capture_output=True,
                        text=True, shell=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -72,13 +89,12 @@ def main():
     # Like a USB stick or hard disk: no TRIM (a TRIM would erase everything at once).
     for f in ("NTFS", "ReFS"):
         subprocess.run(["fsutil", "behavior", "set", "DisableDeleteNotify", f, "1"], capture_output=True)
-    diskpart(f'create vdisk file="{VHD}" maximum=600 type=fixed\nselect vdisk file="{VHD}"\n'
-             "attach vdisk\ncreate partition primary\nassign letter=T\n")
     ok = True
     try:
         for n, (before, after) in enumerate((("NTFS", "NTFS"), ("FAT32", "FAT32"), ("exFAT", "exFAT"),
                                              ("NTFS", "exFAT"), ("FAT32", "NTFS"), ("exFAT", "FAT32"))):
-            fmt(before, quick=False)
+            new_disk(n)
+            fmt(before)
             files = fill(n)
             subprocess.run(["powershell", "-Command", "Write-VolumeCache T"], capture_output=True)
             fmt(after)
@@ -111,10 +127,7 @@ def main():
         vols = [v for v in devices.all_volumes(devices.list_devices()) if v.mount == ROOT]
         print("listed as a drive:", bool(vols))
     finally:
-        try:
-            diskpart(f'select vdisk file="{VHD}"\ndetach vdisk\n')
-        except AssertionError:
-            pass
+        detach()
     print("ALL PASSED" if ok else "SOME FAILED")
     return 0 if ok else 1
 
