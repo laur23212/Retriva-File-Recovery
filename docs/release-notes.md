@@ -18,7 +18,7 @@ Retriva now brings back files **after a quick format**, with their original name
 | Mac with Apple chip (M1 or newer) | `…-macos-arm64.dmg` |
 | Mac with Intel chip | `…-macos-x64.dmg` |
 
-**Flatpak:** `flatpak install --user ./Retriva-…-linux-x64.flatpak`. Drives open after the normal password prompt. It has no internet access, so it can't check for updates.
+**Flatpak:** `flatpak install --user https://laur23212.github.io/Retriva-File-Recovery/Retriva.flatpakref`. Drives open after the normal password prompt. New versions arrive with your other Flatpak updates.
 
 **Mac:** the app is not signed by Apple. The first time, open it, close the warning, then choose *System Settings › Privacy & Security › Open Anyway*. If a drive can't be read, also allow Retriva under *Full Disk Access*. Video preview and repair need FFmpeg (`brew install ffmpeg`).
 

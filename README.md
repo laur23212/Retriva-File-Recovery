@@ -31,7 +31,7 @@
 | **Windows 10/11** (64-bit) | `Retriva-Setup-x.y.z-windows-x64.exe` | Run the installer, then search **“File Recovery”** in the Start menu |
 | Windows (no install) | `Retriva-x.y.z-windows-x64-portable.zip` | Unzip, run `Retriva.exe` |
 | **Linux** (x86-64) | `Retriva-x.y.z-linux-x64.AppImage` | `chmod +x Retriva-*.AppImage` then `sudo ./Retriva-*.AppImage` |
-| **Linux** (Flatpak) | `Retriva-x.y.z-linux-x64.flatpak` | `flatpak install --user ./Retriva-*.flatpak`; no `sudo` needed |
+| **Linux** (Flatpak, updates with your other apps) | [`Retriva.flatpakref`](https://laur23212.github.io/Retriva-File-Recovery/Retriva.flatpakref) | `flatpak install --user https://laur23212.github.io/Retriva-File-Recovery/Retriva.flatpakref`; no `sudo` needed |
 | **Mac** (Apple chip / Intel) | `Retriva-x.y.z-macos-arm64.dmg` / `-x64.dmg` | Drag to Applications. The app is not signed by Apple: the first time use *System Settings › Privacy & Security › Open Anyway* |
 
 ➡️ **[Get the latest release](https://github.com/laur23212/Retriva-File-Recovery/releases/latest)**. Every release includes a `SHA256SUMS.txt` so you can verify your download.
@@ -177,7 +177,7 @@ Video repair needs **FFmpeg**: on Linux `sudo apt install ffmpeg` (or your distr
 |---|---|
 | Windows `.exe` installer + portable zip | `packaging\windows\build.ps1` (needs Python and [Inno Setup 6](https://jrsoftware.org/isinfo.php)) |
 | Linux AppImage | `packaging/linux/build_appimage.sh` (build on an older distro such as Ubuntu 22.04 for the widest compatibility) |
-| Linux Flatpak | `packaging/flatpak/build_flatpak.sh` (after the AppImage) |
+| Linux Flatpak | `packaging/flatpak/build_flatpak.sh` (after the AppImage). The release workflow also publishes it to the [update repository](.github/workflows/flatpak-repo.yml) |
 | Mac `.dmg` | `packaging/macos/build.sh arm64` (or `x64`) |
 | All, automatically | Push a tag like `v0.1.0`. [GitHub Actions](.github/workflows/release.yml) builds everything and publishes a release with checksums |
 

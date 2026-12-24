@@ -461,9 +461,9 @@ class MainWindow(QMainWindow):
         self.pages["settings"]._refresh_last()
         if info is None:
             if force and updater.install_kind() == "flatpak":
-                QMessageBox.information(self, "Updates", "This Flatpak version has no internet access, "
-                                        "so it cannot check. New versions are on "
-                                        f"github.com/{GITHUB_REPO}/releases")
+                QMessageBox.information(self, "Updates", "Flatpak updates Retriva together with your other apps. "
+                                        "To update now, use your software manager or run:\n\n"
+                                        "flatpak update io.github.laur23212.Retriva")
             elif force:
                 msg = ("You have the latest version." if "YOUR-GITHUB-USER" not in GITHUB_REPO else
                        "Update source not configured yet (set GITHUB_REPO in retriva/config.py).")

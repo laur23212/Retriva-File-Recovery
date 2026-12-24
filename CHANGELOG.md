@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The Flatpak updates itself** together with your other Flatpak apps, from a signed repository
+
 ## 0.2.0 – 2026-12-23
 
 - **Files from before a quick format come back with their names and folders.** Retriva now searches the whole drive for the old file tables that a format leaves behind (NTFS, FAT16/32, exFAT), also when the drive was formatted to a different file system

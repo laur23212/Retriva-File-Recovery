@@ -122,3 +122,12 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: out/*
           body_path: docs/release-notes.md
+
+  flatpak-repo:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/flatpak-repo.yml
+    secrets: inherit

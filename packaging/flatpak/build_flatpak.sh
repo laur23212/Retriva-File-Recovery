@@ -13,5 +13,7 @@ sed -e "s/@VERSION@/$VER/" -e "s/@DATE@/$(date +%F)/" packaging/flatpak/$ID.meta
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
   --repo=build/flatpak-repo build/flatpak packaging/flatpak/$ID.yml
+. packaging/flatpak/site.conf
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+  --repo-url="$SITE_URL_DEFAULT/repo/" --gpg-keys=packaging/flatpak/signing-key.gpg \
   build/flatpak-repo "dist/Retriva-$VER-linux-x64.flatpak" $ID

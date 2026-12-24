@@ -57,7 +57,7 @@ def _get(url: str, timeout=15) -> bytes:
 def install_kind() -> str:
     """How Retriva is installed: 'appimage', 'win-installer', 'win-portable', 'mac', 'flatpak' or 'source'."""
     if os.environ.get("FLATPAK_ID"):
-        return "flatpak"          # has no internet access; updated by installing a new file
+        return "flatpak"          # has no internet access; updated by Flatpak itself
     if os.environ.get("APPIMAGE"):
         return "appimage"
     if getattr(sys, "frozen", False) and IS_WIN:
