@@ -1,18 +1,18 @@
-"""Video and photo repair.
+"""Repair of videos, photos, sound files and documents. The original is never changed.
 
 Video
-  * Quick repair - remux with FFmpeg, discarding corrupt packets and
-    regenerating timestamps/index; falls back to re-encoding.
-  * Advanced repair (needs a *sample* video from the same camera/settings) -
-    for MP4/MOV files whose index ("moov") is missing or broken, e.g. a camera
-    that lost power while recording. The H.264/H.265 frames are pulled out of
-    the raw "mdat" data, the codec parameters are copied from the sample, and
-    a new playable file is written.
+  * Quick repair - remux with FFmpeg, discarding corrupt packets and regenerating
+    timestamps/index; falls back to re-encoding.
+  * MP4/MOV recordings that were never closed (no "moov" index), e.g. a camera that lost
+    power: rebuilt by mp4repair.py, with a good video from the same camera as a guide.
+    Quick repair looks for one in the same folder; Advanced repair lets the user choose.
 
 Photo
-  * Rebuild truncated/partially corrupt JPEG/PNG with Pillow.
-  * Header transplant from a sample photo (same camera + resolution) for JPEGs
-    whose header is damaged.
+  * Rebuild cut-off or partly damaged pictures with Pillow; transplant the header of a
+    sample photo (same camera + size) into JPEGs whose header is damaged.
+  * Camera RAW, HEIC, PSD: save the full-size JPEG that these files carry inside.
+
+Sound: skip damage, correct sizes, rebuild M4A.  Documents, archives, databases: docrepair.py.
 """
 from __future__ import annotations
 
@@ -55,6 +55,7 @@ class RepairResult:
     ok: bool
     output: str = ""
     message: str = ""
+    share: float = 1.0       # part of the raw data that could be used
 
 
 def probe(path: str) -> dict | None:
@@ -96,7 +97,8 @@ def _out_name(src: str, out_dir: str, ext: str | None = None) -> str:
 def _run_ff(args, cancelled=None) -> bool:
     ff = ffmpeg_path()
     p = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-y", *args],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=_NOWIN)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=_NOWIN)     # an unread pipe fills up and blocks
     while p.poll() is None:
         try:
             p.wait(0.3)
@@ -107,11 +109,19 @@ def _run_ff(args, cancelled=None) -> bool:
     return p.returncode == 0
 
 
-def quick_video_repair(src: str, out_dir: str, cancelled=None) -> RepairResult:
+def quick_video_repair(src: str, out_dir: str, cancelled=None, progress=None) -> RepairResult:
     if not ffmpeg_path():
         return RepairResult(False, message="FFmpeg not found. Install FFmpeg or place it in "
                                            "the 'ffmpeg' folder next to Retriva.")
     ext = os.path.splitext(src)[1].lower()
+    family = ext in MP4_EXTS + M4A_EXTS[:2] and _is_mp4(src)
+    if family and not probe(src):            # no index: a recording that was never closed
+        r = auto_rebuild(src, out_dir, cancelled, progress)
+        return r if r.ok or r.message == "Cancelled" else _mjpeg_rescue(src, out_dir, cancelled) or r
+    f = (probe(src) or {}).get("format", {})
+    if f.get("probe_score", 100) <= 25 and f.get("format_name") in ("h263", "h261", "m4v", "mpegvideo", "mjpeg", "vc1",
+                                                                    "dirac", "cavsvideo"):
+        return RepairResult(False, message="Too little of this video is left to repair it.")   # noise, not video
     cont = ext if ext in (".mp4", ".mov", ".mkv", ".m4v", ".avi", ".ts", ".mts", ".wmv",
                           ".asf", ".flv", ".mpg", ".webm", ".3gp", ".mxf") else ".mp4"
     out = _out_name(src, out_dir, cont)
@@ -132,237 +142,494 @@ def quick_video_repair(src: str, out_dir: str, cancelled=None) -> RepairResult:
     for p in (out, out2):
         if os.path.exists(p):
             os.remove(p)
-    return RepairResult(False, message="Quick repair failed. If this is an MP4/MOV from a "
-                                       "camera, try Advanced repair with a sample video.")
+    if family:
+        return auto_rebuild(src, out_dir, cancelled, progress)
+    return RepairResult(False, message="Too little of this video is left to repair it.")
 
 
-# ----------------------------------------------------------- advanced (MP4)
-def _boxes(data: bytes, start: int, end: int):
-    p = start
-    while p + 8 <= end:
-        sz, typ = struct.unpack_from(">I4s", data, p)
-        hdr = 8
-        if sz == 1:
-            sz = struct.unpack_from(">Q", data, p + 8)[0]
-            hdr = 16
-        elif sz == 0:
-            sz = end - p
-        if sz < hdr:
-            break
-        yield typ, p, p + hdr, min(p + sz, end)
-        p += sz
+def _mjpeg_rescue(src: str, out_dir: str, cancelled=None) -> RepairResult | None:
+    """Older cameras record a row of JPEG pictures; those need no index."""
+    with open(src, "rb") as fh:
+        if fh.read(16 << 20).count(b"\xff\xd8\xff") < 10:
+            return None
+    out = _out_name(src, out_dir, ".mov")
+    if _run_ff(["-err_detect", "ignore_err", "-f", "mjpeg", "-framerate", "30", "-i", src, "-c:v", "copy",
+                out], cancelled) and _playable(out):
+        return RepairResult(True, out, "Rebuilt from its single pictures at 30 per second (no sound)")
+    if os.path.exists(out):
+        os.remove(out)
+    return None
 
 
-def _video_config(sample: str):
-    """Return (codec, nal_len_size, [parameter-set NALs], fps) from a sample file."""
-    with open(sample, "rb") as fh:
-        data = fh.read()
-    moov = next(((s, e) for t, _, s, e in _boxes(data, 0, len(data)) if t == b"moov"), None)
-    if not moov:
-        raise ValueError("The sample video has no index (moov) either - choose a sample that plays.")
-    container = {b"trak", b"mdia", b"minf", b"stbl"}
-
-    def find(start, end, want, depth=0):
-        for t, _, s, e in _boxes(data, start, end):
-            if t == want:
-                yield s, e
-            elif t in container and depth < 6:
-                yield from find(s, e, want, depth + 1)
-
-    for t, _, s, e in _boxes(data, *moov):
-        if t != b"trak":
-            continue
-        hd = next(find(s, e, b"hdlr"), None)
-        if not hd or data[hd[0] + 8:hd[0] + 12] != b"vide":
-            continue
-        stsd = next(find(s, e, b"stsd"), None)
-        if not stsd:
-            continue
-        entry = stsd[0] + 8
-        esz, etyp = struct.unpack_from(">I4s", data, entry)
-        for ct, _, cs, ce in _boxes(data, entry + 86, entry + esz):
-            if ct == b"avcC":
-                c = data[cs:ce]
-                nls = (c[4] & 3) + 1
-                ps, p = [], 6
-                for _ in range(c[5] & 0x1F):
-                    ln = struct.unpack_from(">H", c, p)[0]
-                    ps.append(c[p + 2:p + 2 + ln]); p += 2 + ln
-                for _ in range(c[p]):
-                    ln = struct.unpack_from(">H", c, p + 1)[0]
-                    ps.append(c[p + 3:p + 3 + ln]); p += 2 + ln
-                return "h264", nls, ps, _fps(sample)
-            if ct in (b"hvcC",):
-                c = data[cs:ce]
-                nls = (c[21] & 3) + 1
-                ps, p = [], 23
-                for _ in range(c[22]):
-                    n = struct.unpack_from(">H", c, p + 1)[0]; p += 3
-                    for _ in range(n):
-                        ln = struct.unpack_from(">H", c, p)[0]
-                        ps.append(c[p + 2:p + 2 + ln]); p += 2 + ln
-                return "hevc", nls, ps, _fps(sample)
-        raise ValueError(f"Unsupported video codec in sample ({etyp.decode(errors='ignore')}).")
-    raise ValueError("No video track found in the sample.")
+# ------------------------------------------------------------------- audio
+AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".oga", ".wma", ".amr", ".aif",
+              ".aiff", ".ac3", ".caf", ".w64", ".wv", ".mka")
 
 
-def _fps(sample):
-    d = probe(sample) or {}
-    for s in d.get("streams", []):
-        if s.get("codec_type") == "video":
+def repair_audio(src: str, out_dir: str, sample: str | None = None, cancelled=None) -> RepairResult:
+    ext = os.path.splitext(src)[1].lower()
+    if ext in (".wav",):
+        r = _repair_wav(src, out_dir)
+        if r:
+            return r
+    if not ffmpeg_path():
+        return RepairResult(False, message="FFmpeg not found.")
+    if ext in (".m4a", ".m4b") and not probe(src):
+        return rebuild_mp4(src, out_dir, sample, cancelled) if sample else auto_rebuild(src, out_dir, cancelled)
+    out = _out_name(src, out_dir)
+    base = ["-err_detect", "ignore_err", "-fflags", "+genpts+discardcorrupt", "-i", src, "-map", "0:a:0"]
+    if _run_ff(base + ["-c", "copy", out], cancelled) and _seconds(out, "audio") > 0 and not is_damaged(out):
+        return RepairResult(True, out, "Repaired without quality loss")
+    if _run_ff(base + ["-af", "aresample=async=1", *(["-q:a", "0"] if ext in (".mp3", ".ogg", ".oga") else []),
+                       out], cancelled) and _seconds(out, "audio") > 0:
+        return RepairResult(True, out, "Repaired by re-encoding; damaged moments were skipped")
+    if os.path.exists(out):
+        os.remove(out)
+    return RepairResult(False, message="Too little of this recording is left to repair it.")
+
+
+def _repair_wav(src: str, out_dir: str) -> RepairResult | None:
+    """Recorders write the sizes last; after a crash they are 0. Work them out again."""
+    size = os.path.getsize(src)
+    with open(src, "rb") as fh:
+        h = fh.read(1 << 16)
+    i = h.find(b"data", 12)
+    if h[:4] != b"RIFF" or h[8:12] != b"WAVE" or i < 0 or b"fmt " not in h[:i] or size - i - 8 <= 0:
+        return None
+    said = struct.unpack_from("<I", h, i + 4)[0]
+    if 0 < said <= size - i - 8 and struct.unpack_from("<I", h, 4)[0] <= size:
+        return None                                   # sizes are fine, the damage is elsewhere
+    align = struct.unpack_from("<H", h, h.find(b"fmt ") + 20)[0] or 1
+    n = min((size - i - 8) // align * align, 0xFFFFFFFF - i - 8)
+    out = _out_name(src, out_dir)
+    with open(src, "rb") as a, open(out, "wb") as b:
+        b.write(h[:4] + struct.pack("<I", n + (n & 1) + i) + h[8:i + 4] + struct.pack("<I", n))
+        a.seek(i + 8)
+        left = n
+        while left:
+            d = a.read(min(left, 4 << 20))
+            if not d:
+                break
+            b.write(d)
+            left -= len(d)
+        b.write(b"\0" * (n & 1))
+    return RepairResult(True, out, "Sizes corrected, no quality loss")
+
+
+# ------------------------------------------------------- documents, archives, databases
+def repair_document(src: str, out_dir: str) -> RepairResult:
+    from . import docrepair as d
+    ext = os.path.splitext(src)[1].lower()
+    with open(src, "rb") as fh:
+        head = fh.read(1024)
+    out = _out_name(src, out_dir)
+    try:
+        if ext == ".pdf" or b"%PDF-" in head:
+            msg = d.repair_pdf(src, out)
+        elif head[:16] == b"SQLite format 3\0" or ext in d.SQLITE_EXTS:
+            msg = d.repair_sqlite(src, out)
+        elif ext in d.PACKED_EXTS:
+            out, msg = d.repair_packed(src, out)
+        elif ext in d.TEXT_EXTS:
+            msg = d.repair_text(src, out)
+        else:
+            msg = d.repair_zip(src, out)
+        return RepairResult(True, out, msg)
+    except d.Failed as e:
+        why = str(e)
+    except (struct.error, ValueError, IndexError, MemoryError) as e:
+        why = f"This file is too damaged to repair ({e})."
+    if os.path.exists(out):
+        os.remove(out)
+    return RepairResult(False, message=why)
+
+
+# ---------------------------------------- recordings that were never closed (MP4/MOV)
+MP4_EXTS = (".mp4", ".mov", ".m4v", ".3gp", ".3g2", ".insv", ".lrv", ".360", ".qt")
+M4A_EXTS = (".m4a", ".m4b", ".aac")
+
+
+def _is_mp4(path: str) -> bool:
+    with open(path, "rb") as fh:
+        h = fh.read(16)
+    return h[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip")
+
+
+def _seconds(path: str, kind: str) -> float:
+    for s in (probe(path) or {}).get("streams", []):
+        if s.get("codec_type") == kind:
             try:
-                a, b = s.get("avg_frame_rate", "30/1").split("/")
-                return float(a) / float(b) if float(b) else 30.0
-            except Exception:
-                return 30.0
-    return 30.0
+                return float(s.get("duration") or 0)
+            except ValueError:
+                return 0.0
+    return 0.0
 
 
-def _valid_nal(codec, b0, b1):
-    if b0 & 0x80:
-        return False
-    if codec == "h264":
-        t = b0 & 0x1F
-        return t in (1, 5, 6, 7, 8, 9) and (t != 5 or b0 & 0x60) and (t != 6 or not b0 & 0x60)
-    t = (b0 >> 1) & 0x3F
-    return (b0 & 1) == 0 and (b1 >> 3) == 0 and (b1 & 7) >= 1 and \
-        (t <= 9 or 16 <= t <= 21 or 32 <= t <= 40)
+def _decode_errors(path: str, seconds: int = 6) -> int:
+    """How many complaints the decoder has about the start of a video (0 = clean)."""
+    r = subprocess.run([ffmpeg_path(), "-v", "error", "-i", path, "-t", str(seconds), "-map", "0:v:0",
+                        "-f", "null", "-"], capture_output=True, stdin=subprocess.DEVNULL,
+                       creationflags=_NOWIN)
+    return len(r.stderr.splitlines())
 
 
-def _slice_start(codec, buf, i):
-    """True if a NAL at buf[i] is the first slice of a picture (strong signal)."""
-    if i + 3 > len(buf):
-        return False
-    b0 = buf[i]
-    if codec == "h264":
-        return (b0 & 0x1F) in (1, 5) and not b0 & 0x80 and bool(buf[i + 1] & 0x80)
-    t = (b0 >> 1) & 0x3F
-    return (t <= 9 or 16 <= t <= 21) and (b0 & 1) == 0 and (buf[i + 1] >> 3) == 0 \
-        and (buf[i + 1] & 7) >= 1 and bool(buf[i + 2] & 0x80)
+def similar_files(src: str, exts, limit: int = 8) -> list[str]:
+    """Working files from the same folder that could serve as a sample, best guess first."""
+    folder = os.path.dirname(os.path.abspath(src))
+    me, ext = os.path.basename(src), os.path.splitext(src)[1].lower()
+    try:
+        t = os.path.getmtime(src)
+        c = [e for e in os.scandir(folder) if e.is_file() and e.name != me and "_repaired" not in e.name
+             and os.path.splitext(e.name)[1].lower() in exts]
+        c.sort(key=lambda e: (os.path.splitext(e.name)[1].lower() != ext,
+                              -len(os.path.commonprefix([e.name.lower(), me.lower()])),
+                              abs(e.stat().st_mtime - t)))
+    except OSError:
+        return []
+    return [e.path for e in c[:limit]]
+
+
+def _rescue_sound(mm, pieces, entry, rate, tmp, want: float, cancelled, skip: int = 0):
+    """Decode sound without an index. Returns (file, seconds) or None."""
+    from . import mp4repair as m
+    raw = os.path.join(tmp, "sound.bin")
+    out = os.path.join(tmp, "sound.m4a")
+    codec = entry[4:8]
+    if codec in (b".mp3", b"ac-3", b"ec-3"):
+        with open(raw, "wb") as fo:
+            for off, ln in pieces:
+                fo.write(mm[off:off + ln])
+        src = ["-f", {b".mp3": "mp3", b"ac-3": "ac3", b"ec-3": "eac3"}[codec], "-i", raw]
+    else:
+        m.write_mp4(raw, mm, [m.packet_track(pieces, entry, rate)], cancelled)
+        src = ["-f", "mov", "-i", raw]
+    # The pieces carry no times: string the decoded sound together.
+    ok = _run_ff(["-err_detect", "ignore_err", *src, "-map", "0:a:0", "-af",
+                  f"asetpts=N/SR/TB,atrim=start={skip / rate if rate and skip < rate else 0:.6f},asetpts=N/SR/TB",
+                  "-c:a", "aac", "-b:a", "192k", out], cancelled)
+    sec = _seconds(out, "audio") if ok else 0
+    if sec < 0.2 or (want and not 0.3 * want <= sec <= 1.15 * want):
+        return None
+    return out, sec
+
+
+def _guess_sound(mm, pieces, tmp, want, cancelled):
+    """AAC without a sample: try the usual settings, keep what fits the picture best."""
+    from . import mp4repair as m
+    best = None
+    total = 0
+    probe_pieces = []
+    for p in pieces:                       # a few seconds are enough to tell
+        probe_pieces.append(p)
+        total += p[1]
+        if total > 400_000:
+            break
+    share = total / max(1, sum(p[1] for p in pieces))
+    settings = ((48000, 2), (44100, 2), (48000, 1), (44100, 1), (32000, 2), (16000, 1), (8000, 1),
+                (24000, 1), (22050, 1))
+    for rate, ch in settings if want else sorted(settings, key=lambda x: x[0] != 44100):
+        if cancelled and cancelled():
+            raise m.Cancelled
+        raw = os.path.join(tmp, "guess.bin")
+        entry = m.aac_entry(rate, ch)
+        m.write_mp4(raw, mm, [m.packet_track(probe_pieces, entry, rate)])
+        r = subprocess.run([ffmpeg_path(), "-hide_banner", "-v", "error", "-stats", "-f", "mov", "-i", raw,
+                            "-map", "0:a:0", "-af", "asetpts=N/SR/TB", "-f", "s16le", "-ac", "1",
+                            "-ar", str(rate), "-y", raw + ".pcm"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, creationflags=_NOWIN)
+        try:
+            sec = os.path.getsize(raw + ".pcm") / 2 / rate
+        except OSError:
+            continue
+        errs = sum("Error" in x or "error" in x or "invalid" in x.lower() for x in r.stderr.splitlines())
+        if want:
+            score = errs / max(len(probe_pieces), 1) + abs(sec - want * share) / max(want * share, 1)
+        else:                              # sound only: wrong settings stop the decoder early
+            score = -int(sec * rate) if sec > 1 else 9
+        if sec > 0.2 and (best is None or score < best[0] - 1e-6):
+            best = (score, entry, rate)
+    if not best or best[0] > 0.35:
+        return None
+    return _rescue_sound(mm, pieces, best[1], best[2], tmp, want, cancelled)
+
+
+def rebuild_mp4(src: str, out_dir: str, sample: str | None = None, cancelled=None,
+                progress=None) -> RepairResult:
+    """Rebuild an MP4/MOV/M4A without a usable index. ``sample``: good file, same device."""
+    from . import mp4repair as m
+    if not ffmpeg_path() or not ffprobe_path():
+        return RepairResult(False, message="FFmpeg not found.")
+    if os.path.getsize(src) < 1024:
+        return RepairResult(False, message="The file is empty.")
+    tmp = tempfile.mkdtemp(prefix="retriva-repair-")
+    fh, mm = m.open_map(src)
+    out, got = "", 0
+    try:
+        start, end, _ = m.media_range(mm)
+        vid = snd = codec = None
+        if sample:
+            tracks = m.read_tracks(sample)
+            vid = next((t for t in tracks if t.kind == "vide" and t.codec not in (b"jpeg", b"mjpa")), None)
+            snd = next((t for t in tracks if t.kind == "soun"), None)
+            if vid:
+                codec = m.codec_of(vid)
+            elif not snd:
+                raise ValueError("The sample has no picture or sound that can be used.")
+        else:
+            codec = m.inband_codec(mm, start, end)
+        frames, gaps = [], [(start, end - start, 0)]
+        if codec and codec.name == "prores":
+            frames, gaps = m.scan_prores(mm, start, end, cancelled)
+        elif codec:
+            frames, gaps = m.scan_nals(codec, mm, start, end, True, cancelled, progress)
+            got = sum(ln for f in frames for _, ln in f.parts)
+            if got < 0.4 * (end - start):       # unusual encoder: accept looser data
+                f2, g2 = m.scan_nals(codec, mm, start, end, False, cancelled, progress)
+                if sum(ln for f in f2 for _, ln in f.parts) > got * 1.2:
+                    frames, gaps = f2, g2
+        got = sum(ln for f in frames for _, ln in f.parts)
+        if codec and (len(frames) < 2 or got < 0.05 * (end - start)):
+            return RepairResult(False, message="No usable pictures found in this file"
+                                + (" with these settings. Try another sample video." if sample else "."))
+        if not codec and not snd and sample is None and \
+                os.path.splitext(src)[1].lower() not in M4A_EXTS:
+            return RepairResult(False, message="needs-sample")
+        video = None
+        ext = os.path.splitext(src)[1].lower()
+        ext = ext if ext in MP4_EXTS + (".m4a", ".m4b") else ".mp4"
+        if frames:
+            first = next((i for i, f in enumerate(frames) if f.key), 0)
+            frames = frames[first:]              # nothing before a key picture can be shown
+            gaps = [g for g in gaps if g[2] >= first]
+            if vid:
+                video = m.video_track(frames, vid.entry, vid.timescale or 30000,
+                                      vid.delta or 1001, vid.matrix, vid.width, vid.height)
+            else:
+                raw = os.path.join(tmp, "head." + codec.name)
+                with open(raw, "wb") as fo:
+                    for f in frames[:120]:
+                        for off, ln in f.parts:
+                            q = off
+                            while q < off + ln:
+                                k = int.from_bytes(mm[q:q + codec.nls], "big")
+                                fo.write(b"\0\0\0\1" + mm[q + codec.nls:q + codec.nls + k])
+                                q += codec.nls + k
+                st = next(iter((probe(raw) or {}).get("streams", [])), {})
+                w, h = int(st.get("width", 0)), int(st.get("height", 0))
+                if not w or not h:
+                    return RepairResult(False, message="needs-sample")
+                try:
+                    a, b = next(iter(codec.sps.values())).get("rate") or (
+                        (30, 1) if codec.name == "h264" else
+                        [int(x) for x in st.get("r_frame_rate", "30/1").split("/")])
+                except ValueError:
+                    a, b = 30, 1
+                if not (a and b and 5 <= a / b <= 480):
+                    a, b = 30, 1
+                video = m.video_track(frames, m.entry_for(codec, w, h), a, b, b"", w, h)
+        want = len(frames) * video["delta"] / video["timescale"] if video else 0
+        pieces = m.sound_pieces(mm, gaps, bool(snd and snd.codec in m.PCM))
+        sound, pcm, how = None, None, ""
+        if pieces:
+            if snd and snd.codec in m.PCM:
+                pcm = m.pcm_track(pieces, snd.entry)
+                if pcm and want:
+                    sec = sum(pcm["per_chunk"]) / pcm["timescale"]
+                    pcm = pcm if 0.3 * want <= sec <= 1.15 * want else None
+            elif snd:
+                sound = _rescue_sound(mm, pieces, snd.entry, snd.timescale, tmp, want, cancelled, snd.skip)
+            elif not sample:
+                sound = _guess_sound(mm, pieces, tmp, want, cancelled)
+        if not video:
+            if not sound and not pcm:
+                return RepairResult(False, message="The sound could not be read. Try a sample recording "
+                                                   "from the same device.")
+            out = _out_name(src, out_dir, ext if ext != ".mp4" or not sound else ".m4a")
+            if sound:
+                shutil.move(sound[0], out)
+            else:
+                m.write_mp4(out, mm, [pcm], cancelled)
+            return RepairResult(True, out, "Sound recording rebuilt" + ("" if sample else (
+                ". If it plays too fast or too slow, add a good recording from the same device as a sample")))
+        out = _out_name(src, out_dir, ext)
+        if sound:
+            part = os.path.join(tmp, "video.mov")
+            m.write_mp4(part, mm, [video], cancelled)
+            if not _run_ff(["-i", part, "-i", sound[0], "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                            "-movflags", "+faststart", "-f",
+                            "mov" if ext in (".mov", ".qt") else "mp4", out], cancelled):
+                sound = None
+        if not sound:
+            m.write_mp4(out, mm, [video] + ([pcm] if pcm else []), cancelled)
+        if not _playable(out):
+            os.remove(out)
+            return RepairResult(False, message="Could not rebuild the video from its raw data.")
+        if sound or pcm:
+            sec = sound[1] if sound else sum(pcm["per_chunk"]) / pcm["timescale"]
+            how = " with sound" + ("" if sec >= 0.95 * want else " (some sound is missing, so it may "
+                                                               "drift from the picture)")
+        elif snd or (pieces and not sample):
+            how = "; the sound could not be restored"
+        return RepairResult(True, out, f"Rebuilt {len(frames):,} pictures "
+                                       f"({int(want) // 60}:{int(want) % 60:02d}){how}",
+                            share=got / max(1, end - start))
+    except m.Cancelled:
+        if out and os.path.exists(out):
+            os.remove(out)
+        return RepairResult(False, message="Cancelled")
+    except (ValueError, struct.error, IndexError, StopIteration) as e:
+        return RepairResult(False, message=str(e) or "Could not read this file.")
+    finally:
+        try:
+            mm.close()
+            fh.close()
+        except (BufferError, OSError):
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def auto_rebuild(src: str, out_dir: str, cancelled=None, progress=None) -> RepairResult:
+    """Rebuild without asking for a sample: settings stored in the recording itself, or a
+    good video from the same folder (cameras put them side by side)."""
+    r = rebuild_mp4(src, out_dir, None, cancelled, progress)
+    if r.ok or r.message == "Cancelled":
+        return r
+    sound_only = os.path.splitext(src)[1].lower() in M4A_EXTS
+    best = None
+    for s in similar_files(src, M4A_EXTS if sound_only else MP4_EXTS):
+        if cancelled and cancelled():
+            break
+        if not _playable(s):
+            continue
+        t = rebuild_mp4(src, out_dir, s, cancelled, progress)
+        if t.message == "Cancelled":
+            return t
+        if not t.ok:
+            continue
+        errs = 0 if sound_only else 999 if t.share < 0.25 else _decode_errors(t.output)
+        if best is None or errs < best[0]:
+            if best:
+                os.remove(best[1].output)
+            best = (errs, t, s)
+        else:
+            os.remove(t.output)
+        if errs <= 2:
+            break
+    if best and best[0] <= 40:
+        best[1].message += f". Used {os.path.basename(best[2])} from the same folder as a guide"
+        return best[1]
+    if best:
+        os.remove(best[1].output)
+    return RepairResult(False, message="This recording was never closed, and nothing in its folder "
+                                       "matches it. Add a sample: any good video from the same camera "
+                                       "with the same settings.")
 
 
 def advanced_video_repair(src: str, sample: str, out_dir: str, cancelled=None,
                           progress=None) -> RepairResult:
-    if not ffmpeg_path():
-        return RepairResult(False, message="FFmpeg not found.")
-    try:
-        codec, nls, params, fps = _video_config(sample)
-    except Exception as e:
-        return RepairResult(False, message=str(e))
-    size = os.path.getsize(src)
-    with open(src, "rb") as fh:
-        head = fh.read(1 << 20)
-    start, end = None, size
-    for t, p, s, e in _boxes(head, 0, len(head)):
-        if t == b"mdat":
-            start = s
-            raw_sz = struct.unpack_from(">I", head, p)[0]
-            if raw_sz > 1:
-                end = min(size, p + raw_sz) if raw_sz != 1 else size
-            break
-    if start is None:
-        i = head.find(b"mdat")
-        start = i + 4 if i >= 4 else 0
-    hdr_bytes = 2 if codec == "hevc" else 1
-    tmp = tempfile.mkdtemp(prefix="retriva-repair-")
-    raw = os.path.join(tmp, "video." + ("h265" if codec == "hevc" else "h264"))
-    sc = b"\x00\x00\x00\x01"
-    nals = 0
-    pat = re.compile(rb"\x00[\x00-\x7f]", re.S)
-    with open(src, "rb") as fh, open(raw, "wb") as out:
-        for ps in params:
-            out.write(sc + ps)
-        pos = start
-        buf_off, buf = pos, b""
-        while pos + nls + hdr_bytes < end:
-            if cancelled and cancelled():
-                shutil.rmtree(tmp, ignore_errors=True)
-                return RepairResult(False, message="Cancelled")
-            if pos + 16 > buf_off + len(buf) or pos < buf_off:
-                fh.seek(pos)
-                buf_off, buf = pos, fh.read(8 << 20)
-                if progress:
-                    progress(pos - start, end - start)
-            o = pos - buf_off
-            ln = int.from_bytes(buf[o:o + nls], "big")
-            ok = 0 < ln < (16 << 20) and pos + nls + ln <= end and \
-                o + nls + hdr_bytes <= len(buf) and \
-                _valid_nal(codec, buf[o + nls], buf[o + nls + 1] if hdr_bytes == 2 else 0)
-            if ok:
-                nal_end = o + nls + ln
-                if nal_end > len(buf):
-                    fh.seek(pos + nls)
-                    nal = fh.read(ln)
-                else:
-                    nal = buf[o + nls:nal_end]
-                out.write(sc + nal)
-                nals += 1
-                pos += nls + ln
-                continue
-            # Not a video NAL here (audio or garbage): find the next plausible one.
-            m = pat.search(buf, o + 1) if nls == 4 else None
-            found = False
-            while m and m.start() + nls + hdr_bytes + 8 < len(buf):
-                q = m.start()
-                ln2 = int.from_bytes(buf[q:q + nls], "big")
-                if 0 < ln2 < (16 << 20) and _valid_nal(
-                        codec, buf[q + nls], buf[q + nls + 1] if hdr_bytes == 2 else 0):
-                    nx = q + nls + ln2
-                    if _slice_start(codec, buf, q + nls) or (
-                            nx + nls + hdr_bytes < len(buf) and buf[q + nls] & 0x1F in (6, 7, 8, 9)
-                            and _valid_nal(codec, buf[nx + nls],
-                                           buf[nx + nls + 1] if hdr_bytes == 2 else 0)):
-                        pos = buf_off + q
-                        found = True
-                        break
-                m = pat.search(buf, q + 1)
-            if not found:
-                pos = buf_off + max(o + 1, len(buf) - 64)
-    if nals < 10:
-        shutil.rmtree(tmp, ignore_errors=True)
-        return RepairResult(False, message="No usable video frames found in this file.")
-    out = _out_name(src, out_dir, ".mp4")
-    ok = _run_ff(["-fflags", "+genpts", "-r", f"{fps:.3f}", "-f", codec, "-i", raw,
-                  "-c", "copy", "-movflags", "+faststart", out], cancelled)
-    shutil.rmtree(tmp, ignore_errors=True)
-    if ok and _playable(out):
-        return RepairResult(True, out, "Rebuilt the video stream using the sample's settings "
-                                       "(audio could not be restored)")
-    return RepairResult(False, message="Could not rebuild the video from its raw data.")
+    return rebuild_mp4(src, out_dir, sample, cancelled, progress)
 
 
 # ------------------------------------------------------------------- photos
+JPEG_EXTS = (".jpg", ".jpeg", ".jpe", ".jfif")
+RAW_EXTS = (".cr2", ".cr3", ".nef", ".nrw", ".arw", ".sr2", ".srf", ".dng", ".orf", ".rw2", ".pef", ".raf", ".srw",
+            ".3fr", ".erf", ".kdc", ".dcr", ".mrw", ".x3f", ".rwl", ".iiq", ".mos", ".mef", ".gpr")
+PHOTO_EXTS = JPEG_EXTS + (".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".tga", ".ico", ".jp2", ".psd", ".heic",
+                          ".heif", ".avif") + RAW_EXTS
+
+
+def _embedded_jpeg(data: bytes) -> bytes | None:
+    """The biggest complete JPEG inside a file (RAW, PSD and HEIC files carry previews)."""
+    from .signatures import Reader, r_jpeg
+
+    class Mem:
+        size = len(data)
+
+        def read(self, off, n):
+            return data[off:off + n]
+    r, best, i = Reader(Mem()), (0, 0), data.find(b"\xff\xd8\xff")
+    while i != -1:
+        try:
+            hit = r_jpeg(r, i)
+        except Exception:
+            hit = None
+        if hit and hit.size > best[1]:
+            best = (i, hit.size)
+        i = data.find(b"\xff\xd8\xff", i + (hit.size if hit else 3))
+    return data[best[0]:best[0] + best[1]] if best[1] > 4096 else None
+
+
 def repair_photo(src: str, out_dir: str, sample: str | None = None) -> RepairResult:
     try:
         from PIL import Image, ImageFile
     except ImportError:
         return RepairResult(False, message="Pillow is not installed.")
-    ImageFile.LOAD_TRUNCATED_IMAGES = True
-    ext = os.path.splitext(src)[1].lower()
-    out = _out_name(src, out_dir, ".jpg" if ext in (".jpg", ".jpeg") else ".png")
-    data = open(src, "rb").read()
-    attempts = [data]
-    if sample and ext in (".jpg", ".jpeg"):
-        s = open(sample, "rb").read()
-        si, bi = s.find(b"\xff\xda"), data.find(b"\xff\xda")
-        if si > 0 and bi > 0:
-            attempts.append(s[:si] + data[bi:])          # transplant header
-        if si > 0:
-            attempts.append(s[:si] + data[max(0, len(data) - (len(s) - si)):]) if bi < 0 else None
-        if not data.endswith(b"\xff\xd9"):
-            attempts.append(attempts[-1] + b"\xff\xd9")
     import io
-    for a in [x for x in attempts if x]:
-        try:
-            im = Image.open(io.BytesIO(a))
-            im.load()
-            im.convert("RGB").save(out, quality=95) if out.endswith(".jpg") else im.save(out)
-            how = "header rebuilt from sample" if a is not data else "damaged data skipped"
-            return RepairResult(True, out, f"Photo repaired ({how}); grey areas were unrecoverable")
-        except Exception:
-            continue
-    return RepairResult(False, message="Could not decode the photo. Try again with a sample "
-                                       "photo taken by the same camera at the same resolution.")
+    ext = os.path.splitext(src)[1].lower()
+    with open(src, "rb") as fh:
+        data = fh.read()
+    if ext in RAW_EXTS + (".psd", ".heic", ".heif", ".avif"):
+        j = _embedded_jpeg(data)
+        if not j:
+            return RepairResult(False, message="No intact preview picture is left inside this file.")
+        out = _out_name(src, out_dir, ".jpg")
+        with open(out, "wb") as fh:
+            fh.write(j)
+        with Image.open(io.BytesIO(j)) as im:
+            w, h = im.size
+        return RepairResult(True, out, f"Saved the camera's own JPEG from inside the file ({w} × {h})")
+    out = _out_name(src, out_dir, ".jpg" if ext in JPEG_EXTS else ".png")
+    attempts = [(data, "damaged data skipped")]
+    if ext in JPEG_EXTS:
+        i = data.find(b"\xff\xd8\xff", 1, 1 << 20)
+        if data[:3] != b"\xff\xd8\xff" and i > 0:
+            attempts.append((data[i:], "junk before the photo removed"))
+        if sample:
+            with open(sample, "rb") as fh:
+                s = fh.read()
+            si, bi = _scan_start(s), _scan_start(data)
+            if si and bi:
+                attempts.append((s[:si] + data[bi:], "header rebuilt from sample"))
+            elif si:
+                attempts.append((s[:si] + data[max(0, len(data) - (len(s) - si)):], "header rebuilt from sample"))
+        attempts += [(a + b"\xff\xd9", how) for a, how in attempts if not a.endswith(b"\xff\xd9")]
+    old = ImageFile.LOAD_TRUNCATED_IMAGES
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
+    try:
+        for a, how in attempts:
+            try:
+                im = Image.open(io.BytesIO(a))
+                im.load()
+                keep = {k: im.info[k] for k in ("exif", "icc_profile") if im.info.get(k)}
+                try:
+                    im.convert("RGB").save(out, quality=95, **keep) if out.endswith(".jpg") else im.save(out)
+                except (ValueError, OSError):          # damaged EXIF block
+                    im.convert("RGB").save(out)
+                return RepairResult(True, out, f"Photo repaired ({how}); grey or black areas could not be saved")
+            except Exception:
+                continue
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = old
+    if ext in JPEG_EXTS:
+        j = _embedded_jpeg(data[2:])
+        if j:
+            with open(out, "wb") as fh:
+                fh.write(j)
+            return RepairResult(True, out, "Only the small preview inside the photo could be saved")
+    if os.path.exists(out):
+        os.remove(out)
+    return RepairResult(False, message="Could not decode the photo." + (
+        " Try again with a sample photo taken by the same camera at the same size." if ext in JPEG_EXTS else ""))
+
+
+def _scan_start(d: bytes) -> int:
+    """Where the picture data (SOS) of a JPEG begins; skips the thumbnail in the EXIF block."""
+    p = 2
+    while p + 4 <= len(d) and d[p] == 0xFF:
+        if d[p + 1] == 0xDA:
+            return p
+        p += 2 + struct.unpack_from(">H", d, p + 2)[0]
+    return max(0, d.rfind(b"\xff\xda"))
 
 
 # ------------------------------------------------- previews and checking ----
@@ -384,13 +651,81 @@ def video_frame(path: str, width: int = 320) -> bytes | None:
     return None
 
 
-PHOTO_CHECK = (".jpg", ".jpeg", ".png")
+PHOTO_CHECK = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff")
 VIDEO_CHECK = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".3gp", ".mts", ".m2ts", ".wmv", ".webm",
                ".mpg", ".flv")
+VIDEO_EXTS = VIDEO_CHECK + (".3g2", ".ts", ".m2t", ".asf", ".mpeg", ".vob", ".mxf", ".f4v", ".ogv", ".rm", ".rmvb",
+                            ".divx", ".dv", ".insv", ".lrv", ".360", ".qt")
+
+
+def _zip_bad(path):
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        if any(i.flag_bits & 1 for i in z.infolist()):
+            return None                       # password-protected: cannot be judged
+        return z.testzip() is not None
+
+
+def _pdf_bad(path):
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        fh.seek(max(0, size - 4096))
+        t = fh.read()
+        m = re.findall(rb"startxref\s+(\d+)\s+%%EOF", t)
+        if not m:
+            return True
+        fh.seek(int(m[-1]))
+        h = fh.read(40).lstrip()
+    return not (h.startswith(b"xref") or re.match(rb"\d+\s+\d+\s+obj", h))
+
+
+def _sqlite_bad(path):
+    import sqlite3
+    with open(path, "rb") as fh:
+        if fh.read(16) != b"SQLite format 3\0":
+            return None                       # many other programs use .db too
+    c = sqlite3.connect(path_uri(path) + "?mode=ro&immutable=1", uri=True)
+    try:
+        return c.execute("pragma quick_check(1)").fetchone()[0] != "ok"
+    finally:
+        c.close()
+
+
+def path_uri(path):
+    import pathlib
+    return pathlib.Path(os.path.abspath(path)).as_uri()
+
+
+CHECK_DOCS = {**dict.fromkeys(".zip .docx .docm .xlsx .xlsm .pptx .pptm .odt .ods .odp .epub .jar .apk".split(), _zip_bad),
+              ".pdf": _pdf_bad, ".sqlite": _sqlite_bad, ".sqlite3": _sqlite_bad, ".db": _sqlite_bad}
+
+
+def repair_kind(path: str) -> str | None:
+    """photo / video / audio / document, or None if Retriva cannot repair this type."""
+    from .docrepair import DOC_EXTS
+    ext = os.path.splitext(path)[1].lower()
+    return ("photo" if ext in PHOTO_EXTS else "video" if ext in VIDEO_EXTS else
+            "audio" if ext in AUDIO_EXTS else "document" if ext in DOC_EXTS else None)
+
+
+def repair_any(src: str, out_dir: str, sample: str | None = None, cancelled=None, progress=None) -> RepairResult:
+    kind = repair_kind(src)
+    if kind == "photo":
+        return repair_photo(src, out_dir, sample)
+    if kind == "audio":
+        return repair_audio(src, out_dir, sample, cancelled)
+    if kind == "document":
+        return repair_document(src, out_dir)
+    if sample and _is_mp4(src):
+        return advanced_video_repair(src, sample, out_dir, cancelled, progress)
+    if kind == "video":
+        return quick_video_repair(src, out_dir, cancelled, progress)
+    return RepairResult(False, message="Retriva cannot repair this type of file.")
 
 
 def is_damaged(path: str) -> bool | None:
-    """True/False for photos and videos that can be checked, None for everything else."""
+    """True/False for files that can be checked, None for everything else."""
     ext = os.path.splitext(path)[1].lower()
     if ext in PHOTO_CHECK:
         try:
@@ -404,6 +739,17 @@ def is_damaged(path: str) -> bool | None:
             return False
         except Exception:
             return True
+    if ext in CHECK_DOCS:
+        try:
+            return CHECK_DOCS[ext](path)
+        except Exception:
+            return True
+    if ext in AUDIO_EXTS and ffmpeg_path() and ffprobe_path():
+        if _seconds(path, "audio") <= 0 and ext != ".aac":
+            return True
+        r = subprocess.run([ffmpeg_path(), "-v", "error", "-i", path, "-map", "0:a:0?", "-f", "null", "-"],
+                           capture_output=True, stdin=subprocess.DEVNULL, creationflags=_NOWIN)
+        return r.returncode != 0 or bool(r.stderr.strip())
     if ext in VIDEO_CHECK and ffmpeg_path() and ffprobe_path():
         if not _playable(path):
             return True
@@ -415,7 +761,7 @@ def is_damaged(path: str) -> bool | None:
 
 
 def repair_recovered(paths: list[str], out_dir: str, progress=None, cancelled=None) -> dict:
-    """Check recovered photos and videos; save repaired *copies* of damaged ones to
+    """Check recovered files; save repaired *copies* of damaged ones to
     ``out_dir``. The recovered files themselves are never changed."""
     res = {"checked": 0, "damaged": 0, "repaired": []}
     for i, p in enumerate(paths):
@@ -431,8 +777,7 @@ def repair_recovered(paths: list[str], out_dir: str, progress=None, cancelled=No
             continue
         res["damaged"] += 1
         os.makedirs(out_dir, exist_ok=True)
-        photo = p.lower().endswith(PHOTO_CHECK)
-        r = repair_photo(p, out_dir) if photo else quick_video_repair(p, out_dir, cancelled)
+        r = repair_any(p, out_dir, cancelled=cancelled)
         if r.ok:
             res["repaired"].append(r.output)
     return res

@@ -1,14 +1,13 @@
-Retriva now brings back files **after a quick format**, with their original names and folders where those survive, and runs on **Mac** and as a **Flatpak**.
+Retriva can now repair **recordings that were never closed** (camera switched off too soon, empty battery) **with their sound**, repairs documents and sound files too, and finds **190+ file types**.
 
 ## New
-- **Formatted, RAW and deleted partitions:** Retriva searches for the old file tables of NTFS, FAT and exFAT drives, even after a format to another file system
-- **What are you looking for?** Pick photos, videos, audio, documents or your own mix before a scan. Fewer types make the deep scan faster
-- **Only recoverable files are listed**, with a tick box for every file type. System and temporary files start hidden
-- **Gallery** with previews of recoverable photos and videos
-- **Recovered now:** the files saved in this session
-- **Warning for programs:** if you recover a program while its DLLs are hidden, Retriva offers to include them
-- **Phones & Devices:** what is left in an Android phone's trash, hidden files and thumbnails, plus guides for phones and the PS Vita
-- **Check and repair after recovery** (optional): repaired copies of damaged photos and videos
+- **Unfinished MP4/MOV recordings:** press *Quick repair*. Keep a good video from the same camera in the same folder, and Retriva uses it as a guide by itself. Some cameras store enough inside the recording to need none
+- **Document & Audio Repair:** Word, Excel, PowerPoint, OpenDocument, EPUB, PDF, ZIP, SQLite, MP3, WAV, FLAC, OGG, M4A and more
+- **Photo repair** also for GIF, BMP and TIFF. From damaged camera RAW, HEIC and Photoshop files it saves the JPEG inside
+- **Deep scan for 190+ file types** instead of 50+, for example FLAC, Fujifilm RAW, GIMP, DWG, Blender, Kindle, e-mails, contacts, TAR, ISO and PS Vita packages
+- **Olympus and Panasonic RAW photos** are really found now
+- **HDR, 3D and motion photos** from phones come back complete
+- **Check and repair after recovery** (optional) now also covers documents and sound files
 
 ## Downloads
 | System | File |
@@ -27,4 +26,5 @@ Retriva now brings back files **after a quick format**, with their original name
 - **Formatting on a Mac** can clear a drive that supports it, as an SSD does. Then nothing is left to recover. Deleted files on USB sticks and cards come back normally
 - **Mac's own disks (APFS, HFS+) and Linux ext4** only get a deep scan: no original names, and existing files are listed too. USB sticks and SD cards work fully
 - **Phones:** deleted files inside a phone are encrypted and can't be recovered. A phone's SD card in a card reader can be scanned
+- **Repair** saves what is still there. What the camera never wrote, or what was overwritten, cannot come back. It has been tested with recordings broken on purpose, not yet with many real cameras. Reports are welcome
 - Phone and PS Vita support has been tested with simulated devices only. Reports are welcome

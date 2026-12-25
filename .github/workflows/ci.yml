@@ -25,6 +25,8 @@ jobs:
           sudo -E env PATH="$PATH" python tests/test_recycle_bin.py
           sudo -E env PATH="$PATH" python tests/test_format.py
           python tests/test_phones.py
+          python tests/test_types.py
+          python tests/test_repair.py
       - name: UI smoke test
         run: |
           python tests/make_samples.py /tmp/s >/dev/null

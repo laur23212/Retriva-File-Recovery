@@ -77,6 +77,8 @@ class Hit:
     captured: float | None = None
     camera: str = ""
     note: str = ""
+    open: bool = False       # no length known: ends where the next file starts (at most ``size``)
+    back: int = 0            # the file starts this many bytes before the mark
 
 
 @dataclass
@@ -87,6 +89,7 @@ class Signature:
     resolve: Callable[[Reader, int], Hit | None]
     max_size: int = 512 * MB
     exts: tuple = field(default_factory=tuple)
+    alts: list = field(default_factory=list)      # other beginnings of the same type
 
 
 def u16(b, o, be=False): return struct.unpack_from(">H" if be else "<H", b, o)[0]
@@ -241,7 +244,7 @@ def r_jpeg(r: Reader, off: int):
     pos = off + 2
     seen_sof = seen_sos = False
     captured, camera = None, ""
-    first = True
+    first, mpf = True, None
     while pos < off + max_len:
         h = r.read(pos, 4)
         if len(h) < 2 or h[0] != 0xFF:
@@ -256,7 +259,13 @@ def r_jpeg(r: Reader, off: int):
         if m == 0xD9:
             if not (seen_sof and seen_sos):
                 return None
-            return Hit(pos + 2 - off, "jpg", captured=captured, camera=camera)
+            end = pos + 2
+            if mpf:                          # 3D photos and HDR photos hold several pictures
+                end = max(end, _mpf_end(r, *mpf, off))
+            if r.read(end + 4, 4) == b"ftyp":            # "motion photo": a video follows
+                clip = r_bmff(r, end)
+                end += clip.size if clip and not clip.open else 0
+            return Hit(end - off, "jpg", captured=captured, camera=camera)
         if 0xD0 <= m <= 0xD7 or m == 0x01:
             pos += 2
             continue
@@ -274,6 +283,8 @@ def r_jpeg(r: Reader, off: int):
                     captured, camera = exif_info(tags)
                 except Exception:
                     pass
+        if m == 0xE2 and ln > 20 and r.read(pos + 4, 4) == b"MPF\0":
+            mpf = pos + 8, ln - 6
         if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
             seen_sof = True
         pos += 2 + ln
@@ -303,6 +314,26 @@ def r_jpeg(r: Reader, off: int):
                 if pos > off + max_len:
                     return None
     return None
+
+
+def _mpf_end(r, at, ln, off):
+    """End of the last picture in a multi-picture JPEG (CIPA DC-007 index at ``at``)."""
+    t = r.read(at, ln)
+    try:
+        be = t[:2] == b"MM"
+        ifd, end = u32(t, 4, be), 0
+        for i in range(u16(t, ifd, be)):
+            e = ifd + 2 + 12 * i
+            if u16(t, e, be) == 0xB002:
+                n, p = u32(t, e + 4, be), u32(t, e + 8, be)
+                for k in range(p, p + n, 16):
+                    size, o = u32(t, k + 4, be), u32(t, k + 8, be)
+                    start = at + o if o else off
+                    if size < 128 * MB and r.read(start, 2) == b"\xff\xd8" and r.read(start + size - 2, 2) == b"\xff\xd9":
+                        end = max(end, start + size)
+        return end
+    except struct.error:
+        return 0
 
 
 def r_png(r, off):
@@ -381,7 +412,8 @@ def r_bmp(r, off):
 def r_riff(r, off):
     h = r.read(off, 12)
     form = h[8:12]
-    ext = {b"WEBP": "webp", b"AVI ": "avi", b"WAVE": "wav", b"RMID": "mid", b"CDR9": "cdr"}.get(form)
+    ext = {b"WEBP": "webp", b"AVI ": "avi", b"WAVE": "wav", b"RMID": "mid", b"ACON": "ani", b"sfbk": "sf2",
+           b"DLS ": "dls"}.get(form) or ("cdr" if form[:3] in (b"CDR", b"cdr") else None)
     if not ext:
         return None
     size = u32(h, 4) + 8
@@ -433,7 +465,7 @@ def r_tiff(r, off):
 
 def r_pdf(r, off):
     for p in _scan_for(r, off + 5, b"%%EOF", 1 * GB):
-        tail = r.read(p + 5, 2048)
+        tail = r.read(p + 5, 2048).split(bytes(16))[0]      # what follows empty space is another file
         if b" obj" in tail[:1024] or b"xref" in tail[:1024]:
             continue   # incremental update / linearised part continues
         end = p + 5
@@ -454,22 +486,41 @@ def _zip_kind(r, off, cd_off, cd_size):
         names.append(cd[p + 46:p + 46 + nl].decode("utf-8", "ignore"))
         p += 46 + nl + el + cl
     s = set(names)
+    has = lambda *p: any(n.startswith(p) for n in names)                       # noqa: E731
     if "[Content_Types].xml" in s:
+        macro = any(n.endswith("vbaProject.bin") for n in names)
         for pre, e in (("word/", "docx"), ("xl/", "xlsx"), ("ppt/", "pptx"), ("visio/", "vsdx")):
-            if any(n.startswith(pre) for n in names):
-                return e
-        return "zip"
+            if has(pre):
+                return e[:-1] + "m" if macro else e
+        return "3mf" if has("3D/") else "xps" if has("Documents/", "FixedDoc") else "zip"
     if "mimetype" in s:
         lh = r.read(off, 30 + 8 + 80)
         mt = lh[38:38 + 80]
         for k, e in ((b"opendocument.text", "odt"), (b"opendocument.spreadsheet", "ods"),
-                     (b"opendocument.presentation", "odp"), (b"epub", "epub")):
+                     (b"opendocument.presentation", "odp"), (b"opendocument.graphics", "odg"), (b"epub", "epub"),
+                     (b"x-krita", "kra"), (b"openraster", "ora"), (b"indesign-idml", "idml")):
             if k in mt:
                 return e
     if "AndroidManifest.xml" in s:
         return "apk"
+    if "sce_sys/param.sfo" in s:
+        return "vpk"                       # PS Vita homebrew
+    if has("Payload/"):
+        return "ipa"
+    if has("Index/", "Index.zip"):         # Apple iWork
+        return "key" if has("Index/Slide") else "numbers" if has("Index/Tables/") and has("Index/CalculationEngine") \
+            and not has("Index/Document-") and not has("Index/Section") else "pages"
+    if "doc.kml" in s:
+        return "kmz"
+    if "document.json" in s and "meta.json" in s:
+        return "sketch"
+    if "Document.archive" in s:
+        return "procreate"
     if "META-INF/MANIFEST.MF" in s:
         return "jar"
+    files = [n for n in names if not n.endswith("/")]
+    if len(files) > 3 and all(n.lower().endswith((".jpg", ".jpeg", ".png", ".webp", "comicinfo.xml")) for n in files):
+        return "cbz"
     return "zip"
 
 
@@ -505,14 +556,13 @@ def r_rar(r, off):
     h = r.read(off, 8)
     limit = off + 8 * GB
     if h[6] == 0x00:      # RAR 4
-        pos = off + 7
+        pos, files = off + 7, 0
         while pos < limit:
             b = r.read(pos, 32)
-            if len(b) < 7:
-                return None
-            typ, flags, hsize = b[2], u16(b, 3), u16(b, 5)
-            if hsize < 7 or typ < 0x72 or typ > 0x7B:
-                return None
+            typ, flags, hsize = (b[2], u16(b, 3), u16(b, 5)) if len(b) >= 7 else (0, 0, 0)
+            if hsize < 7 or typ < 0x72 or typ > 0x7B:      # old versions write no end block
+                return Hit(pos - off, "rar") if files else None
+            files += typ == 0x74
             add = 0
             if flags & 0x8000 or typ == 0x74:
                 add = u32(b, 7)
@@ -612,9 +662,7 @@ BRANDS = {b"qt  ": "mov", b"M4A ": "m4a", b"M4B ": "m4a", b"M4V ": "m4v", b"M4VH
 def r_bmff(r, off):
     h = r.read(off, 16)
     brand = h[8:12]
-    ext = BRANDS.get(brand) or ("3gp" if brand.startswith(b"3gp") else "mp4")
-    if ext == "heic" or ext == "avif":
-        pass
+    ext = BRANDS.get(brand) or {b"3gp": "3gp", b"3g2": "3g2"}.get(brand[:3], "mp4")
     pos = off
     limit = off + 64 * GB
     seen = set()
@@ -625,6 +673,9 @@ def r_bmff(r, off):
         sz, typ = u32(b, 0, True), b[4:8]
         if typ not in BMFF_BOXES:
             break
+        if typ == b"mdat" and pos > off and (sz == 0 or (sz == 1 and len(b) == 16 and u64(b, 8, True) == 0)):
+            return Hit(min(limit, r.size) - off, ext, open=True,     # recording that was never closed
+                       note="" if b"moov" in seen else "Video index (moov) missing - try Video Repair")
         if sz == 1:
             if len(b) < 16:
                 break
@@ -634,6 +685,10 @@ def r_bmff(r, off):
         if sz < 8:
             break
         seen.add(typ)
+        if typ == b"moov" and ext in ("mp4", "3gp"):         # voice recordings use video names too
+            m = r.read(pos, min(sz, 4 * MB))
+            if b"soun" in m and b"vide" not in m:
+                ext = "m4a"
         pos += sz
     size = min(pos, r.size) - off
     if size < 64 or b"ftyp" not in seen:
@@ -973,6 +1028,14 @@ def r_ole(r, off):
         ext = "msg"
     elif "VisioDocument" in names:
         ext = "vsd"
+    elif "Quill" in names:
+        ext = "pub"
+    elif "HwpSummaryInformation" in names or {"DocInfo", "BodyText"} <= names:
+        ext = "hwp"
+    elif "VideoPostQueue" in names:
+        ext = "max"
+    elif d[80:96] == bytes.fromhex("84100C0000000000C000000000000046"):
+        ext = "msi"
     elif "Thumbs" in "".join(names) or "Catalog" in names:
         ext = "db"
     return Hit(size, ext)
@@ -1073,24 +1136,25 @@ SIGNATURES: list[Signature] = [
     Signature("png", "PNG image", [(0, b"\x89PNG\r\n\x1a\n")], r_png, 512 * MB, ("png",)),
     Signature("gif", "GIF image", [(0, b"GIF8")], r_gif, 128 * MB, ("gif",)),
     Signature("bmp", "Bitmap image", [(0, b"BM"), (6, b"\0\0\0\0")], r_bmp, 512 * MB, ("bmp",)),
-    Signature("riff", "WebP / AVI / WAV", [(0, b"RIFF")], r_riff, 64 * GB, ("webp", "avi", "wav")),
+    Signature("riff", "WebP / AVI / WAV", [(0, b"RIFF")], r_riff, 64 * GB, ("webp", "avi", "wav", "ani", "sf2", "cdr")),
     Signature("aiff", "AIFF audio", [(0, b"FORM")], r_aiff, 2 * GB, ("aiff",)),
     Signature("tiff", "TIFF / camera RAW", [(0, b"II*\0")], r_tiff, 512 * MB,
-              ("tif", "cr2", "nef", "arw", "dng", "orf", "rw2", "pef")),
+              ("tif", "cr2", "nef", "arw", "dng", "pef")),
     Signature("tiffbe", "TIFF / camera RAW (BE)", [(0, b"MM\0*")], r_tiff, 512 * MB, ("tif", "nef")),
     Signature("psd", "Photoshop", [(0, b"8BPS")], r_psd, 8 * GB, ("psd",)),
     Signature("pdf", "PDF document", [(0, b"%PDF-")], r_pdf, 1 * GB, ("pdf",)),
     Signature("zip", "ZIP / Office / ODF / EPUB", [(0, b"PK\x03\x04")], r_zip, 4 * GB,
-              ("zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "apk", "jar")),
+              tuple("zip docx xlsx pptx docm xlsm pptm vsdx odt ods odp odg epub apk jar vpk ipa pages numbers key "
+                    "kra ora 3mf xps cbz kmz sketch procreate idml".split())),
     Signature("ole", "Office 97-2003 / Outlook MSG",
               [(0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")], r_ole, 2 * GB,
-              ("doc", "xls", "ppt", "msg")),
+              ("doc", "xls", "ppt", "msg", "vsd", "pub", "hwp", "msi", "max")),
     Signature("rtf", "Rich Text", [(0, b"{\\rtf")], r_rtf, 256 * MB, ("rtf",)),
     Signature("rar", "RAR archive", [(0, b"Rar!\x1a\x07")], r_rar, 8 * GB, ("rar",)),
     Signature("7z", "7-Zip archive", [(0, b"7z\xbc\xaf\x27\x1c")], r_7z, 64 * GB, ("7z",)),
     Signature("gz", "GZip archive", [(0, b"\x1f\x8b\x08")], r_gzip, 256 * MB, ("gz",)),
     Signature("mp4", "MP4 / MOV / HEIC / CR3", [(4, b"ftyp")], r_bmff, 64 * GB,
-              ("mp4", "mov", "m4a", "m4v", "3gp", "heic", "avif", "cr3")),
+              ("mp4", "mov", "m4a", "m4v", "3gp", "3g2", "f4v", "heic", "avif", "cr3")),
     Signature("mkv", "Matroska / WebM", [(0, b"\x1a\x45\xdf\xa3")], r_ebml, 64 * GB, ("mkv", "webm")),
     Signature("asf", "WMV / WMA", [(0, bytes.fromhex("3026B2758E66CF11A6D900AA0062CE6C"))],
               r_asf, 64 * GB, ("wmv", "wma")),
@@ -1103,13 +1167,11 @@ SIGNATURES: list[Signature] = [
     Signature("mxf", "MXF pro video", [(0, b"\x06\x0e\x2b\x34\x02\x05\x01\x01\x0d\x01\x02\x01\x01")],
               r_mxf, 256 * GB, ("mxf",)),
     Signature("mp3", "MP3 audio", [(0, b"ID3")], r_mp3, 256 * MB, ("mp3",)),
-    Signature("ogg", "Ogg audio/video", [(0, b"OggS\x00\x02")], r_ogg, 4 * GB, ("ogg", "opus")),
+    Signature("ogg", "Ogg audio/video", [(0, b"OggS\x00\x02")], r_ogg, 4 * GB, ("ogg", "opus", "oga", "ogv")),
     Signature("sqlite", "SQLite database", [(0, b"SQLite format 3\0")], r_sqlite, 64 * GB, ("sqlite",)),
     Signature("pst", "Outlook PST", [(0, b"!BDN")], r_pst, 64 * GB, ("pst",)),
     Signature("exe", "Windows program", [(0, b"MZ")], r_pe, 1 * GB, ("exe", "dll")),
 ]
-
-SIG_BY_KEY = {s.key: s for s in SIGNATURES}
 
 # Which signatures can hold files of a group (see GROUPS in models.py)
 GROUP_KEYS = {
@@ -1117,6 +1179,17 @@ GROUP_KEYS = {
     "Audio": "mp3 riff aiff ogg asf mp4", "Document": "pdf zip ole rtf", "Archive": "zip rar 7z gz",
     "Email": "pst ole", "Database": "sqlite", "Program": "exe zip"}
 
+from .signatures_more import MORE, MORE_GROUPS  # noqa: E402  (needs the definitions above)
+
+SIGNATURES += MORE
+for _g, _k in MORE_GROUPS.items():
+    GROUP_KEYS[_g] += " " + _k
+SIG_BY_KEY = {s.key: s for s in SIGNATURES}
+
 
 def keys_for(groups) -> list[str]:
     return sorted({k for g in groups for k in GROUP_KEYS.get(g, "").split()})
+
+
+def all_extensions() -> list[str]:
+    return sorted({e for s in SIGNATURES for e in s.exts})

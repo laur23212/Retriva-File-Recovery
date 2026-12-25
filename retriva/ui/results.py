@@ -712,7 +712,7 @@ class RecoverWorker(QThread):
                           cancelled=lambda: self.cancel)
         r.repair = None
         if self.repair and r.saved and not self.cancel:
-            self.stage.emit("Checking photos and videos")
+            self.stage.emit("Checking files")
             r.repair = repair_recovered(
                 [p for _, p in r.saved], os.path.join(self.dest, "Repaired copies"),
                 progress=lambda i, n, name: self.progress.emit(int(i * 1000 / max(n, 1)), 0, name),
@@ -737,7 +737,7 @@ class RecoverDialog(QDialog):
         self.bar.setRange(0, 1000)
         lay.addWidget(self.bar)
         self.saved = []
-        self.chk_repair = QCheckBox("Also check photos and videos, and repair damaged ones (as copies)")
+        self.chk_repair = QCheckBox("Also check the files, and repair damaged ones (as copies)")
         self.chk_repair.setChecked(settings().repair_after_recovery)
         self.chk_repair.toggled.connect(self._set_repair)
         lay.addWidget(self.chk_repair)
@@ -787,7 +787,7 @@ class RecoverDialog(QDialog):
                 f"{p} ({e})" for p, e in r.failed[:3])
         if r.repair is not None:
             rp = r.repair
-            msg += f"\nChecked {rp['checked']:,} photos and videos: "
+            msg += f"\nChecked {rp['checked']:,} files: "
             msg += ("no damage found" if not rp["damaged"] else
                     f"{rp['damaged']:,} damaged, {len(rp['repaired']):,} repaired copies saved in "
                     "“Repaired copies”")
