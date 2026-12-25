@@ -62,17 +62,21 @@ def sound_xml(data: bytes) -> bytes:
     """Cut XML where it stops making sense (damage unpacks to noise) and close it."""
     from xml.parsers import expat
     data = close_xml(data)
-    for _ in range(6):
-        x = expat.ParserCreate()
+    sep = " "                                 # also refuse names whose prefix was never declared
+    for _ in range(60):
+        x = expat.ParserCreate(namespace_separator=sep)
         try:
             x.Parse(data, True)
             return data
         except expat.ExpatError:
-            if x.ErrorByteIndex <= 0:
-                return b""
+            if x.ErrorByteIndex <= 0 or not data[:x.ErrorByteIndex].count(b">"):
+                if sep is None:
+                    return b""
+                sep = None                    # the document itself does without declarations
+                continue
             cut = data[:x.ErrorByteIndex]
             data = close_xml(cut[:cut.rfind(b"<")] if cut.rfind(b"<") > cut.rfind(b">") else cut)
-    return data
+    return b""
 
 
 def _entries(d: bytes):

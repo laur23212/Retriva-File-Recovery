@@ -312,6 +312,18 @@ def documents():
                 n = sum(a == b for a, b in zip(re.findall(r"<w:t>(.*?)</w:t>", x), para))
             os.remove(r.output)
         check(f"docx {name}", n >= least, f"{n} of 3000 paragraphs; {r.message}")
+    worst = 3000
+    for i in range(60):                          # damage in many places: the result must always be valid
+        q = random.Random(i)
+        o = q.randrange(20000, len(raw) - 5000)
+        open(f"{d}/c.docx", "wb").write(raw[:o] + q.randbytes(800) + raw[o + 800:])
+        r = R.repair_document(f"{d}/c.docx", d)
+        with zipfile.ZipFile(r.output) as z:
+            x = z.read("word/document.xml").decode()
+        os.remove(r.output)
+        dom.parseString(x)
+        worst = min(worst, sum(a == b for a, b in zip(re.findall(r"<w:t>(.*?)</w:t>", x), para)))
+    check("docx damaged in 60 different places", worst > 200, f"at least {worst} paragraphs each time")
     pg = [f"BT /F1 24 Tf 72 700 Td (Pagina {i}) Tj ET ".encode() * 30 for i in range(1, 13)]
     objs = [b"<</Type/Catalog/Pages 2 0 R>>",
             b"<</Type/Pages/MediaBox[0 0 612 792]/Count 12/Kids[" + b" ".join(b"%d 0 R" % (4 + 2 * i) for i in range(12)) + b"]>>",
