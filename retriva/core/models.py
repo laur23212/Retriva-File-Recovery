@@ -13,16 +13,20 @@ CATEGORIES = ["Photo", "Video", "Audio", "Document", "Archive", "Email",
 EXT_CATEGORY = {}
 for _cat, _exts in {
     "Photo": "jpg jpeg png gif bmp webp tif tiff heic heif avif cr2 cr3 nef arw dng "
-             "orf rw2 raf psd ico svg dxf",
+             "orf rw2 raf pef srw x3f psd psb ico cur icns svg jp2 j2k jxl exr dds xcf kra ora eps ps emf wmf "
+             "cdr qoi dcm fits procreate ani",
     "Video": "mp4 mov m4v 3gp 3g2 avi mkv webm wmv asf flv ts mts m2ts mpg mpeg vob mxf "
-             "r3d braw",
-    "Audio": "mp3 wav m4a aac flac ogg oga opus wma aif aiff amr",
+             "r3d braw f4v ogv rm rmvb ivf dv swf bik",
+    "Audio": "mp3 wav m4a aac flac ogg oga opus wma aif aiff amr awb ac3 dts mid ape wv tta au caf w64 dsf dff "
+             "ra sf2 dls",
     "Document": "pdf doc docx xls xlsx ppt pptx odt ods odp rtf txt csv md epub html htm "
-                "xml json pages key numbers",
-    "Archive": "zip rar 7z gz tgz tar bz2 xz iso cab",
-    "Email": "eml msg pst ost mbox",
-    "Database": "sqlite db sqlite3 mdb accdb",
-    "Program": "exe dll sys msi apk jar so elf",
+                "xml json pages key numbers docm xlsm pptm vsd vsdx pub hwp odg xps mobi prc azw3 djvu chm one "
+                "indd idml wpd fb2 gpx kml kmz tcx musicxml plist cbz dwg dxf step stl glb fbx dae blend skp "
+                "3mf max sketch pem ics",
+    "Archive": "zip rar 7z gz tgz tar bz2 xz zst lz4 iso cab deb rpm cpio wim crx pkg vpk pbp",
+    "Email": "eml msg pst ost mbox dbx vcf",
+    "Database": "sqlite db sqlite3 mdb accdb kdbx",
+    "Program": "exe dll sys msi apk ipa jar so elf macho dylib dex sfo ttf otf ttc woff woff2",
 }.items():
     for _e in _exts.split():
         EXT_CATEGORY[_e] = _cat
@@ -34,9 +38,9 @@ GROUPS = ["Photo", "Video", "Audio", "Document", "Archive", "Email", "Database",
           "Program", "Temporary", "Other"]
 HIDDEN_BY_DEFAULT = ["Program", "Temporary"]
 SYSTEM_EXTS = set("cat mui drv ocx cpl manifest inf pnf efi pdb lib pyc pyd class node nls "
-                  "wasm ko rom ttf otf fon woff woff2 winmd xbf pri mof bin2 so".split())
+                  "wasm ko rom ttf otf ttc fon woff woff2 ico cur ani icns dex dylib macho sfo hve a o winmd xbf pri mof bin2 so".split())
 TEMP_EXTS = set("tmp temp log etl pf cache dmp crdownload part partial chk gid old evtx regtrans-ms "
-                "blf log1 log2 jfm lock swp journal db-wal db-shm sqlite-wal sqlite-shm "
+                "pcap pcapng blf log1 log2 jfm lock swp journal db-wal db-shm sqlite-wal sqlite-shm "
                 "automaticdestinations-ms customdestinations-ms".split())
 
 

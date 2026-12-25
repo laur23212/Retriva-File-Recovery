@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Recordings that were never closed** (MP4/MOV/M4A; camera off too soon, empty battery) are now repaired **with their sound** and without losing pictures. Before, the sound was lost, and pictures went missing where sound looked like a picture. Pictures with B-frames come back in the right order
+- **No sample needed most of the time**: Retriva uses the settings inside the recording, or finds a good video from the same camera in the same folder by itself
+- **Document & Audio Repair**: Word, Excel, PowerPoint, OpenDocument, EPUB, PDF, ZIP, GZip, BZip2, XZ, TAR, SQLite, HTML/XML/SVG/RTF, and MP3, WAV, FLAC, OGG, Opus, AAC, M4A, WMA, AIFF
+- **Photo repair** also for GIF, BMP, TIFF, and for camera RAW, HEIC and PSD (saves the JPEG inside); keeps the EXIF data of repaired JPEGs
+- **Deep scan: 190+ file types** instead of 50+, for example FLAC, AAC, AMR, RAF, XCF, SVG, DWG, DXF, Blender, Kindle, OneNote, Access, EML, contacts, TAR, ISO, XZ, fonts, and PS Vita PKG/VPK. System types stay hidden in the results until you switch them on
+- Unfinished recordings are found by the deep scan, too
+- Olympus ORF and Panasonic RW2 photos were listed as supported, but were never found; they are now
+- HDR, 3D and motion photos from phones come back complete, not only their first picture
+- Fix: a PDF without its last line could swallow the files after it
+- "Check and repair after recovery" now also checks documents and sound files
 - **The Flatpak updates itself** together with your other Flatpak apps, from a signed repository
 
 ## 0.2.0 – 2026-12-23

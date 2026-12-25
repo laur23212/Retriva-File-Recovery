@@ -16,12 +16,10 @@ Retriva is built in steps. Each step adds features similar to those in commercia
 ## 🔜 Step 2 – deeper recovery
 
 - **ext4 / ext3 / ext2**: journal-based undelete and orphan-inode recovery (Linux drives)
-- **Fragmented video reconstruction**: rebuild MP4/MOV whose `moov` and `mdat` are stored apart (cameras, drones, dashcams)
+- **Fragmented video reconstruction**: rebuild MP4/MOV whose `moov` and `mdat` are stored apart on the drive (cameras, drones, dashcams)
 - **NTFS compressed files** (LZNT1) and `$ATTRIBUTE_LIST`-heavy fragmented files
 - Lost **FAT32 / exFAT** partitions; partition table rebuild
-- More formats: FLAC, AAC/ADTS, HEIF sequences, DXF, CDR, BRAW, R3D, ICO, EML/MBOX
 - Duplicate grouping in results; better previews of Office/PDF documents
-- Document repair (DOCX/XLSX/PPTX: rebuild damaged ZIP structure)
 
 ## 🗺️ Step 3 – special cases
 

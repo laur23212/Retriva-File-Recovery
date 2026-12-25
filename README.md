@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Free, open-source file recovery for Windows, Linux and Mac.</b><br>
-  Recover deleted files, photos and videos · find lost partitions · image failing drives · repair broken videos and photos<br>
+  Recover deleted files, photos and videos · find lost partitions · image failing drives · repair broken videos, photos and documents<br>
   <b>No account · no telemetry · no ads · works 100% offline</b>
 </p>
 
@@ -59,7 +59,7 @@ Reading drives directly needs administrator rights: Windows asks automatically; 
   </tr>
   <tr>
     <td><img src="docs/screenshots/light-media.png" alt="Photo and video recovery"><br><sub><b>Photo &amp; Video recovery</b> for cameras, drones, dashcams and SD cards</sub></td>
-    <td><img src="docs/screenshots/dark-video-repair.png" alt="Video repair"><br><sub><b>Video repair</b>: quick, or advanced with a sample video</sub></td>
+    <td><img src="docs/screenshots/dark-video-repair.png" alt="Video repair"><br><sub><b>Video repair</b>: also for recordings that were never closed</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/light-disk-images.png" alt="Disk images"><br><sub><b>Disk images</b>: clone a failing drive, skipping bad sectors</sub></td>
@@ -89,13 +89,14 @@ Reading drives directly needs administrator rights: Windows asks automatically; 
 | **Quick scan** | Reads the file system's own records, so files come back **with their original names, folders and dates**. Supports **NTFS** (Windows drives; full paths, even inside deleted folders), **FAT12/16/32** (USB sticks; restores the lost first letter of short names like `IMG_1234.JPG`) and **exFAT** (SD cards and cameras; very reliable). |
 | **Deep scan** | Searches every sector for known file structures. Works after **formatting**, **file system corruption** or **RAW drives**. Each format is parsed to get its exact size, so carved files open correctly. |
 
-**Deep scan recognises 50+ formats:**
-- **Photos**: JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC/AVIF, PSD, camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, PEF)
-- **Video**: MP4, MOV, M4V, 3GP, MKV, WebM, AVI, WMV, FLV, MPEG-TS (dashcams/CCTV), AVCHD MTS/M2TS, MPG/VOB, MXF
-- **Audio**: MP3, WAV, AIFF, OGG, Opus, WMA, M4A
-- **Documents**: PDF, DOC/XLS/PPT, DOCX/XLSX/PPTX, ODT/ODS/ODP, EPUB, RTF
-- **Email & data**: Outlook PST & MSG, SQLite databases
-- **Archives & programs**: ZIP, RAR, 7-Zip, GZip, EXE/DLL
+**Deep scan recognises 190+ file types:**
+- **Photos & graphics**: JPEG (with HDR, 3D and motion-photo parts), PNG, GIF, BMP, WebP, TIFF, HEIC/AVIF, JPEG 2000, JPEG XL, PSD, GIMP XCF, Krita, OpenRaster, Procreate, SVG, EPS, CorelDRAW, EMF/WMF, OpenEXR, DDS, DICOM, FITS, camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, PEF, RAF, X3F)
+- **Video**: MP4, MOV, M4V, 3GP, MKV, WebM, AVI, WMV, FLV, MPEG-TS (dashcams/CCTV), AVCHD MTS/M2TS, MPG/VOB, MXF, DV, RealMedia, Blackmagic RAW, RED, Flash, and recordings that were never closed
+- **Audio**: MP3, WAV, FLAC, AAC, M4A, OGG, Opus, WMA, AIFF, AMR voice recordings, AC-3, DTS, APE, WavPack, TTA, CAF, W64/RF64, DSD, MIDI
+- **Documents**: PDF, DOC/XLS/PPT, DOCX/XLSX/PPTX, ODT/ODS/ODP/ODG, Pages/Numbers/Keynote, EPUB, Kindle, FB2, DjVu, CHM, OneNote, Publisher, Visio, InDesign, HWP, WordPerfect, RTF, HTML, XML, GPX, KML
+- **CAD & 3D**: DWG, DXF, STEP, STL, 3MF, glTF, FBX, Blender, SketchUp, 3ds Max
+- **Email & data**: Outlook PST & MSG, EML, MBOX, contacts (VCF), calendars (ICS), SQLite, Access, KeePass
+- **Archives & programs**: ZIP, RAR, 7-Zip, GZip, BZip2, XZ, Zstandard, LZ4, TAR, CAB, ISO, WIM, DEB, RPM, EXE/DLL, APK, IPA, ELF, fonts, PS Vita PKG/VPK
 
 ### Browse and choose
 - **Only recoverable files are listed**, with a tick box for every file type (system and temporary files start hidden)
@@ -120,9 +121,14 @@ For the best chance on an SSD: scan **immediately**, and keep *System Protection
 - **Disk imaging** with bad-sector map and SHA-256 checksum
 
 ### Repair
-- **Video repair, quick**: rebuilds the file structure and drops corrupt parts (lossless when possible)
-- **Video repair, advanced**: rebuilds **MP4/MOV files that won't play** after a camera, drone or phone lost power while recording, using a working sample video from the same device (H.264 & H.265)
-- **Photo repair**: fixes cut-off or partially corrupted JPEG/PNG files, and JPEGs with a damaged header (using a sample photo)
+- **Recordings that were never closed** (camera switched off too soon, empty battery, crashed phone or drone): Retriva finds the pictures and the sound in the raw data and writes a new index. It uses the settings inside the recording, or any good video from the same camera **in the same folder**, or a sample you choose. MP4/MOV/M4A with H.264, H.265, ProRes or Motion JPEG
+- **Other videos**: MKV, AVI, WMV, FLV, MPG, TS/MTS, WebM, MXF… rebuilt without the corrupt parts (lossless when possible)
+- **Photos**: cut-off or partly corrupted JPEG, PNG, GIF, BMP and TIFF; JPEGs with a damaged header (using a sample photo); the full-size JPEG inside damaged camera RAW, HEIC and PSD files
+- **Sound**: MP3, WAV, FLAC, OGG, Opus, AAC, WMA, AIFF…
+- **Documents**: Word, Excel, PowerPoint, OpenDocument, EPUB and other ZIP-based files; PDF; HTML, XML, SVG, RTF
+- **Archives and databases**: ZIP, GZip, BZip2, XZ, TAR, SQLite
+
+Repair saves what is still there; data that was overwritten or never written cannot come back.
 
 ### Also included
 - Light & dark theme, high-DPI support
@@ -152,7 +158,8 @@ retriva scan \\.\E: --quick --only jpg,docx --out D:\rescued   # Windows drive E
 retriva scan /dev/mmcblk0 --media --out ./photos    # photos & videos from an SD card
 retriva scan disk.img --json found.json             # list results only
 retriva image /dev/sdb /media/usb/sdb.img           # image a failing drive
-retriva repair GOPR0042.MP4 --sample GOPR0041.MP4   # repair a broken video
+retriva repair GOPR0042.MP4                         # repair a broken video, photo, document...
+retriva repair GOPR0042.MP4 --sample GOPR0041.MP4   # ... with a good video from the same camera as a guide
 ```
 
 From source, use `python -m retriva …`. The packaged app accepts the same commands: `Retriva.exe scan …` or `./Retriva-*.AppImage scan …`.
@@ -189,10 +196,12 @@ retriva/core/devices.py     drive & partition discovery (Windows and Linux)
 retriva/core/fs/            MBR/GPT, NTFS, FAT and exFAT recovery
 retriva/core/fs/leftover.py old file tables from before a format or damage
 retriva/core/phones.py      what is left on a connected Android phone
-retriva/core/signatures.py  50+ file formats with structure-aware sizing
+retriva/core/signatures.py  file formats with structure-aware sizing (more in signatures_more.py)
 retriva/core/carver.py      fast deep scan (vectorised with NumPy)
 retriva/core/scanner.py     scan pipeline, pause/resume, saved sessions
-retriva/core/repair.py      video & photo repair
+retriva/core/repair.py      video, photo & sound repair
+retriva/core/mp4repair.py   rebuilds MP4/MOV recordings that were never closed
+retriva/core/docrepair.py   document, archive & database repair
 retriva/core/updater.py     optional update checker (the only network code)
 retriva/ui/                 Qt (PySide6) user interface
 tests/                      end-to-end tests on real file-system images

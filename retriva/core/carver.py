@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 
 from .models import FoundFile, ORIGIN_CARVED, Q_GOOD, Q_POOR, category_for
-from .signatures import SIGNATURES, Reader, Signature
+from .signatures import SIGNATURES, Reader, Signature, keys_for
 
 CHUNK = 16 << 20
 NESTED_MIN = 1 << 20          # look inside carved files larger than this
@@ -29,8 +29,7 @@ class Carver:
         self.src, self.ctl, self.next_id, self.emit = src, ctl, next_id, emit
         sigs = [s for s in SIGNATURES if not types or s.key in types]
         if media_only:
-            media = {"jpg", "png", "gif", "bmp", "riff", "tiff", "tiffbe", "psd", "mp4", "mkv",
-                     "asf", "flv", "ts", "m2ts", "mpg", "mxf", "mp3", "ogg", "aiff"}
+            media = set(keys_for(("Photo", "Video", "Audio")))
             sigs = [s for s in sigs if s.key in media]
         self.sigs: list[Signature] = sigs
         self.known = known_starts or set()
@@ -41,8 +40,14 @@ class Carver:
         self.on_boot_sector = on_boot_sector
         self.used = used or (lambda off: False)    # does an existing file occupy this place?
         self.meta = meta                  # MetaHits: collects old file-system records
-        # Columns needed by the prefilter
-        self.max_col = max(o + len(b) for s in self.sigs for o, b in s.conds) if self.sigs else 1
+        # Every beginning a type can have. The first test is on the first byte only, which
+        # leaves so few sectors that a hundred types cost little more than one.
+        self.pats = []
+        for si, s in enumerate(self.sigs):
+            for conds in [s.conds, *s.alts]:
+                c = [(o, np.frombuffer(b, dtype=np.uint8)) for o, b in conds if o + len(b) <= self.sector]
+                if c:
+                    self.pats.append((si, c))
 
     def _candidates(self, chunk: bytes, base: int):
         ss = self.sector
@@ -51,19 +56,18 @@ class Carver:
             return []
         arr = np.frombuffer(chunk, dtype=np.uint8, count=n * ss).reshape(n, ss)
         hits = []
-        for si, s in enumerate(self.sigs):
-            mask = None
-            for o, b in s.conds:
-                if o + len(b) > ss:
-                    continue
-                pat = np.frombuffer(b, dtype=np.uint8)
-                m = (arr[:, o:o + len(b)] == pat).all(axis=1) if len(b) > 1 else (arr[:, o] == pat[0])
-                mask = m if mask is None else (mask & m)
-                if not mask.any():
+        rows_of: dict = {}                 # (column, first byte) -> sectors that have it there
+        for si, conds in self.pats:
+            o, p = conds[0]
+            rows = rows_of.get((o, p[0]))
+            if rows is None:
+                rows = rows_of[(o, p[0])] = np.nonzero(arr[:, o] == p[0])[0]
+            for o, p in conds:
+                if not len(rows):
                     break
-            if mask is not None:
-                for row in np.nonzero(mask)[0]:
-                    hits.append((base + int(row) * ss, si))
+                rows = rows[(arr[rows, o:o + len(p)] == p).all(axis=1)]
+            for row in rows:
+                hits.append((base + int(row) * ss, si))
         # NTFS / FAT boot sectors -> possible lost partitions
         if self.on_boot_sector is not None:
             m = (arr[:, 3:11] == np.frombuffer(b"NTFS    ", dtype=np.uint8)).all(axis=1) & \
@@ -85,6 +89,7 @@ class Carver:
         size = self.src.size
         next_free = self.pos
         inside = (0, 0)                   # large file we are currently inside
+        waiting = None                    # (start, hit) of a file that ends where the next one starts
         while self.pos < size:
             self.ctl.check()
             # Align chunk reads to the reader's block size so it can reuse them.
@@ -106,6 +111,20 @@ class Carver:
                 except Exception:
                     hit = None
                 if not hit or hit.size <= 0 or hit.size > s.max_size:
+                    continue
+                if hit.back:                     # the mark is not at the start of the file
+                    off -= hit.back
+                    if off < next_free or self.used(off):
+                        continue
+                if waiting and off >= waiting[0] + waiting[1].size:
+                    self._emit_open(*waiting, waiting[0] + waiting[1].size)
+                    waiting = None
+                if waiting and (off % 4096 == 0 or s.key in NESTED_KEYS):
+                    self._emit_open(*waiting, off)
+                    waiting = None
+                if hit.open:
+                    if off not in self.known and not nested:
+                        waiting = (off, hit)
                     continue
                 if off in self.known:             # already listed with its real name
                     if not nested:
@@ -130,6 +149,21 @@ class Carver:
                 new_pos += self.sector - new_pos % self.sector
             self.pos = new_pos
             self.ctl.progress(min(self.pos, size), size)
+        if waiting:
+            self._emit_open(*waiting, min(size, waiting[0] + waiting[1].size))
+
+    def _emit_open(self, off: int, hit, end: int):
+        """A file without a known length: up to ``end``, without the empty space after it."""
+        while end > off:
+            n = min(1 << 20, end - off)
+            b = self.reader.read(end - n, n).rstrip(b"\0")
+            if b:
+                end = end - n + len(b)
+                break
+            end -= n
+        hit.size = end - off
+        if hit.size >= 512:
+            self._emit(off, hit)
 
     def _emit(self, off: int, hit):
         ext = hit.ext

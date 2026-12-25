@@ -94,12 +94,7 @@ def cmd_repair(a):
     from .core import repair
     out = a.out or os.path.dirname(os.path.abspath(a.file))
     os.makedirs(out, exist_ok=True)
-    if a.file.lower().endswith((".jpg", ".jpeg", ".png")):
-        r = repair.repair_photo(a.file, out, a.sample)
-    elif a.sample:
-        r = repair.advanced_video_repair(a.file, a.sample, out)
-    else:
-        r = repair.quick_video_repair(a.file, out)
+    r = repair.repair_any(a.file, out, a.sample)
     print(("OK: " if r.ok else "FAILED: ") + r.message, r.output)
     return 0 if r.ok else 1
 
@@ -123,9 +118,9 @@ def main(argv=None):
     i.add_argument("source")
     i.add_argument("dest")
     i.set_defaults(fn=cmd_image)
-    r = sub.add_parser("repair", help="repair a video or photo")
+    r = sub.add_parser("repair", help="repair a video, photo, sound file, document, archive or database")
     r.add_argument("file")
-    r.add_argument("--sample", help="working file from the same device")
+    r.add_argument("--sample", help="working video or photo from the same camera (optional)")
     r.add_argument("--out")
     r.set_defaults(fn=cmd_repair)
     a = p.parse_args(argv)

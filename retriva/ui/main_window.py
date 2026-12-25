@@ -27,6 +27,7 @@ NAV = [
     ("REPAIR", None, None),
     ("vrepair", "Video Repair", "movie-open-outline"),
     ("prepair", "Photo Repair", "image-broken-variant"),
+    ("frepair", "Document && Audio Repair", "file-document-edit-outline"),
     ("MORE", None, None),
     ("sessions", "Saved Scans", "history"),
     ("settings", "Settings", "cog-outline"),
@@ -248,7 +249,8 @@ class MainWindow(QMainWindow):
         h.addWidget(self.stack, 1)
         self.pages = {
             "home": HomePage(), "media": HomePage(media_only=True), "images": DiskImagePage(),
-            "vrepair": RepairPage(), "prepair": RepairPage(photo=True), "sessions": SessionsPage(),
+            "vrepair": RepairPage(), "prepair": RepairPage("photo"), "frepair": RepairPage("other"),
+            "sessions": SessionsPage(),
             "settings": SettingsPage(), "about": AboutPage(),
         }
         self.results = ResultsPage()
@@ -412,7 +414,8 @@ class MainWindow(QMainWindow):
         old = self.pages
         new = {
             "home": HomePage(), "media": HomePage(media_only=True), "images": DiskImagePage(),
-            "vrepair": old["vrepair"], "prepair": old["prepair"], "sessions": old["sessions"],
+            "vrepair": old["vrepair"], "prepair": old["prepair"], "frepair": old["frepair"],
+            "sessions": old["sessions"],
             "settings": old["settings"], "about": AboutPage(),
         }
         for k in ("home", "media", "images", "about"):

@@ -1,18 +1,18 @@
-"""Video and photo repair.
+"""Repair of videos, photos, sound files and documents. The original is never changed.
 
 Video
-  * Quick repair - remux with FFmpeg, discarding corrupt packets and
-    regenerating timestamps/index; falls back to re-encoding.
-  * Advanced repair (needs a *sample* video from the same camera/settings) -
-    for MP4/MOV files whose index ("moov") is missing or broken, e.g. a camera
-    that lost power while recording. The H.264/H.265 frames are pulled out of
-    the raw "mdat" data, the codec parameters are copied from the sample, and
-    a new playable file is written.
+  * Quick repair - remux with FFmpeg, discarding corrupt packets and regenerating
+    timestamps/index; falls back to re-encoding.
+  * MP4/MOV recordings that were never closed (no "moov" index), e.g. a camera that lost
+    power: rebuilt by mp4repair.py, with a good video from the same camera as a guide.
+    Quick repair looks for one in the same folder; Advanced repair lets the user choose.
 
 Photo
-  * Rebuild truncated/partially corrupt JPEG/PNG with Pillow.
-  * Header transplant from a sample photo (same camera + resolution) for JPEGs
-    whose header is damaged.
+  * Rebuild cut-off or partly damaged pictures with Pillow; transplant the header of a
+    sample photo (same camera + size) into JPEGs whose header is damaged.
+  * Camera RAW, HEIC, PSD: save the full-size JPEG that these files carry inside.
+
+Sound: skip damage, correct sizes, rebuild M4A.  Documents, archives, databases: docrepair.py.
 """
 from __future__ import annotations
 

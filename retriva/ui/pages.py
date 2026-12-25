@@ -16,7 +16,9 @@ from .. import APP_NAME, __version__
 from ..config import GITHUB_REPO, sessions_dir, settings
 from ..core import devices, imaging, phones, repair
 from ..core.scanner import ScanSession, ScanTarget
-from ..core.signatures import SIGNATURES
+from ..core.docrepair import DOC_EXTS
+from ..core.models import GROUPS, category_for
+from ..core.signatures import GROUP_KEYS, SIG_BY_KEY
 from . import theme
 from .widgets import (DriveCard, FeatureRow, FlowLayout, QuickCard, button, fmt_time, human_size,
                       label, logo_pixmap, section)
@@ -478,9 +480,9 @@ class _RepairWorker(QThread):
     item = Signal(int, bool, str, str)
     progress = Signal(int, float)
 
-    def __init__(self, files, mode, sample, out_dir, photo):
+    def __init__(self, files, mode, sample, out_dir):
         super().__init__()
-        self.files, self.mode, self.sample, self.out, self.photo = files, mode, sample, out_dir, photo
+        self.files, self.mode, self.sample, self.out = files, mode, sample, out_dir
         self.cancel = False
 
     def run(self):
@@ -489,15 +491,12 @@ class _RepairWorker(QThread):
                 break
             out = self.out or os.path.dirname(f)
             try:
-                if self.photo:
-                    r = repair.repair_photo(f, out, self.sample)
-                elif self.mode == "advanced" and self.sample:
-                    r = repair.advanced_video_repair(f, self.sample, out, lambda: self.cancel,
-                                                     lambda a, b, i=i: self.progress.emit(i, a / max(b, 1)))
-                else:
-                    r = repair.quick_video_repair(f, out, lambda: self.cancel)
-                    if not r.ok and self.sample:
-                        r = repair.advanced_video_repair(f, self.sample, out, lambda: self.cancel)
+                def step(a, b, i=i):
+                    self.progress.emit(i, a / max(b, 1))
+                use = self.sample if self.mode == "advanced" else None
+                r = repair.repair_any(f, out, use, lambda: self.cancel, step)
+                if not r.ok and self.sample and not use:
+                    r = repair.repair_any(f, out, self.sample, lambda: self.cancel, step)
             except Exception as e:
                 r = repair.RepairResult(False, message=str(e))
             self.item.emit(i, r.ok, r.output, r.message)
@@ -522,11 +521,21 @@ class DropTree(QTreeWidget):
         self.dropped.emit([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
 
 
+# What each repair page says and accepts
+REPAIR_PAGES = {
+    "video": ("Video Repair", "videos", "Video", repair.VIDEO_EXTS,
+              "MP4, MOV, M4V, 3GP, MKV, AVI, MTS/TS, WMV, FLV, MPG, WebM, MXF and more"),
+    "photo": ("Photo Repair", "photos", "Photo", repair.PHOTO_EXTS,
+              "JPEG, PNG, GIF, BMP, TIFF, camera RAW, HEIC, PSD"),
+    "other": ("Document & Audio Repair", "documents, sound files or archives", "Document", DOC_EXTS + repair.AUDIO_EXTS,
+              "Word, Excel, PowerPoint, PDF, OpenDocument, EPUB, ZIP, SQLite, MP3, WAV, M4A, FLAC and more")}
+
+
 class DropZone(QFrame):
     dropped = Signal(list)
     add_clicked = Signal()
 
-    def __init__(self, photo):
+    def __init__(self, what, types):
         super().__init__()
         self.setObjectName("DropZone")
         self.setAcceptDrops(True)
@@ -537,11 +546,10 @@ class DropZone(QFrame):
         ic.setPixmap(theme.icon("tray-arrow-down", theme.c("accent")).pixmap(56, 56))
         ic.setAlignment(Qt.AlignCenter)
         lay.addWidget(ic)
-        t = label(f"Drop damaged {'photos' if photo else 'videos'} here", "H2")
+        t = label(f"Drop damaged {what} here", "H2")
         t.setAlignment(Qt.AlignCenter)
         lay.addWidget(t)
-        sub = label("JPEG, PNG" if photo else "MP4, MOV, M4V, 3GP, MKV, AVI, MTS/TS, WMV, FLV, MPG, MXF",
-                    "Faint")
+        sub = label(types, "Faint", wrap=True)
         sub.setAlignment(Qt.AlignCenter)
         lay.addWidget(sub)
         b = button("Add files…", "Primary", "plus")
@@ -568,24 +576,33 @@ class DropZone(QFrame):
 
 
 class RepairPage(QWidget):
-    def __init__(self, photo=False):
+    def __init__(self, kind="video"):
         super().__init__()
-        self.photo = photo
+        self.kind = kind
+        photo = kind == "photo"
+        title, what, self.cat, self.exts, types = REPAIR_PAGES[kind]
         inner = QWidget()
         lay = page_layout(inner)
-        lay.addWidget(label("Photo Repair" if photo else "Video Repair", "H1"))
+        lay.addWidget(label(title, "H1"))
         if photo:
-            lay.addWidget(label("Fix JPEG and PNG photos that open with grey areas, are cut off, or "
-                                "do not open at all. For a damaged header, add a sample photo from "
-                                "the same camera.", "Muted", wrap=True))
+            lay.addWidget(label("Fix photos that open with grey areas, are cut off, or do not open at "
+                                "all. For a damaged header, add a sample photo from the same camera. From "
+                                "damaged camera RAW, HEIC and Photoshop files Retriva saves the JPEG "
+                                "inside.", "Muted", wrap=True))
+        elif kind == "other":
+            lay.addWidget(label("Get the contents out of documents, archives, databases and sound "
+                                "recordings that are cut off or refuse to open. What is destroyed stays "
+                                "lost; everything around it is put into a new file. The original is not "
+                                "changed.", "Muted", wrap=True))
         else:
             feats = QHBoxLayout()
             feats.addWidget(FeatureRow("flash-outline", "Quick repair",
-                                       "Rebuilds the container and index, drops corrupt packets. "
-                                       "Lossless when possible."), 1)
+                                       "Rebuilds the index and skips damage. Also for recordings that "
+                                       "were never closed (camera off too soon): keep a good video from "
+                                       "the same camera in the same folder."), 1)
             feats.addWidget(FeatureRow("movie-cog-outline", "Advanced repair",
-                                       "For MP4/MOV from cameras, drones and phones that stopped "
-                                       "recording abruptly. Needs a working sample video."), 1)
+                                       "You choose the good video that Retriva uses as a guide. Same "
+                                       "camera, same settings (resolution, frames per second)."), 1)
             lay.addLayout(feats)
         self.list = DropTree()
         self.list.setColumnCount(3)
@@ -598,7 +615,7 @@ class RepairPage(QWidget):
         self.list.setMinimumHeight(240)
         self.list.dropped.connect(self.add_files)
         self.list.itemDoubleClicked.connect(self._open_item)
-        self.empty = DropZone(photo)
+        self.empty = DropZone(what, types)
         self.empty.dropped.connect(self.add_files)
         self.empty.add_clicked.connect(self._add_dialog)
         from PySide6.QtWidgets import QStackedWidget
@@ -619,7 +636,7 @@ class RepairPage(QWidget):
         opts.addWidget(b_add)
         opts.addWidget(b_clear)
         opts.addSpacing(18)
-        if not photo:
+        if kind == "video":
             self.rb_quick = QRadioButton("Quick")
             self.rb_adv = QRadioButton("Advanced")
             self.rb_quick.setChecked(True)
@@ -632,6 +649,8 @@ class RepairPage(QWidget):
         b_sample = button("Sample file…", "", "file-check-outline",
                           tip="A working file recorded by the same device with the same settings")
         b_sample.clicked.connect(self._sample)
+        b_sample.setVisible(kind != "other")
+        self.sample_lbl.setVisible(kind != "other")
         opts.addWidget(b_sample)
         opts.addWidget(self.sample_lbl)
         opts.addStretch()
@@ -647,7 +666,7 @@ class RepairPage(QWidget):
         self.btn.clicked.connect(self._run)
         opts.addWidget(self.btn)
         lay.addLayout(opts)
-        if not photo and not repair.ffmpeg_path():
+        if kind == "video" and not repair.ffmpeg_path():
             warn = QFrame()
             warn.setObjectName("WarnBar")
             wl = QHBoxLayout(warn)
@@ -669,14 +688,13 @@ class RepairPage(QWidget):
             if os.path.isfile(p) and p not in self.files:
                 self.files.append(p)
                 it = QTreeWidgetItem([os.path.basename(p), human_size(os.path.getsize(p)), "Ready"])
-                it.setIcon(0, theme.cat_icon("Photo" if self.photo else "Video"))
+                it.setIcon(0, theme.cat_icon(category_for(p) if self.kind == "other" else self.cat))
                 it.setToolTip(0, p)
                 self.list.addTopLevelItem(it)
         self.list_stack.setCurrentIndex(1 if self.files else 0)
 
     def _add_dialog(self):
-        flt = ("Photos (*.jpg *.jpeg *.png);;All files (*)" if self.photo else
-               "Videos (*.mp4 *.mov *.m4v *.3gp *.mkv *.avi *.mts *.ts *.wmv *.asf *.flv *.mpg *.mxf);;All files (*)")
+        flt = f"Supported files ({' '.join('*' + e for e in self.exts)});;All files (*)"
         ps, _ = QFileDialog.getOpenFileNames(self, "Add files to repair", "", flt)
         self.add_files(ps)
 
@@ -692,7 +710,7 @@ class RepairPage(QWidget):
         if p:
             self.sample = p
             self.sample_lbl.setText(os.path.basename(p))
-            if not self.photo:
+            if self.kind == "video":
                 self.rb_adv.setChecked(True)
 
     def _out(self):
@@ -707,14 +725,14 @@ class RepairPage(QWidget):
             return
         if not self.files:
             return
-        mode = "quick" if self.photo or self.rb_quick.isChecked() else "advanced"
+        mode = "advanced" if (self.rb_adv.isChecked() if self.kind == "video" else self.sample) else "quick"
         if mode == "advanced" and not self.sample:
             QMessageBox.information(self, "Advanced repair", "Advanced repair needs a sample video "
                                     "recorded by the same camera with the same settings.")
             return
         for i in range(self.list.topLevelItemCount()):
             self.list.topLevelItem(i).setText(2, "Waiting…")
-        self.worker = _RepairWorker(list(self.files), mode, self.sample, self.out_dir, self.photo)
+        self.worker = _RepairWorker(list(self.files), mode, self.sample, self.out_dir)
         self.worker.item.connect(self._item_done)
         self.worker.progress.connect(lambda i, f: self.list.topLevelItem(i).setText(2, f"Repairing… {f * 100:.0f}%"))
         self.worker.finished.connect(lambda: self.btn.setText("Repair"))
@@ -908,12 +926,20 @@ class SettingsPage(QWidget):
         s.addWidget(label("File types searched by the deep scan", "Faint"))
         grid = QGridLayout()
         self.type_checks = {}
-        for i, sig in enumerate(SIGNATURES):
-            cb = QCheckBox(sig.label)
-            cb.setChecked(not st.carve_types or sig.key in st.carve_types)
-            cb.toggled.connect(self._types)
-            grid.addWidget(cb, i // 2, i % 2)
-            self.type_checks[sig.key] = cb
+        row = 0
+        for g in GROUPS:
+            sigs = [SIG_BY_KEY[k] for k in GROUP_KEYS.get(g, "").split() if k not in self.type_checks]
+            if not sigs:
+                continue
+            grid.addWidget(label(g, "Faint"), row, 0, 1, 2)
+            for i, sig in enumerate(sigs):
+                cb = QCheckBox(sig.label)
+                cb.setToolTip(", ".join(sig.exts).upper())
+                cb.setChecked(not st.carve_types or sig.key in st.carve_types)
+                cb.toggled.connect(self._types)
+                grid.addWidget(cb, row + 1 + i // 2, i % 2)
+                self.type_checks[sig.key] = cb
+            row += 2 + (len(sigs) + 1) // 2
         s.addLayout(grid)
 
         p = card("Privacy", "shield-check-outline")

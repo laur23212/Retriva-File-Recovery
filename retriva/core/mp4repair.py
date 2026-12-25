@@ -22,7 +22,7 @@ import re
 import struct
 from dataclasses import dataclass, field
 
-MAX_NAL = 24 << 20
+MAX_NAL = 12 << 20
 CONTAINER = {b"trak", b"mdia", b"minf", b"stbl", b"moov", b"edts"}
 PCM = {b"sowt", b"twos", b"lpcm", b"in24", b"in32", b"raw ", b"ipcm", b"fl32"}
 
@@ -440,6 +440,33 @@ def _chain_ok(c, mm, p, end, strict, last_fn, relaxed):
     return False
 
 
+def _leads_on(c, mm, p, end, strict, pat, biggest):
+    """A real picture ends where the next one starts (or shortly before, with sound between).
+    Sound that only looks like a picture has a random length and ends nowhere in particular."""
+    fn = None
+    for _ in range(64):
+        r = _nal_ok(c, mm, p, end, strict)
+        if not r:
+            break
+        t, ln, sl = r
+        if biggest and ln > 4 * biggest:
+            return False
+        p += c.nls + ln
+        if sl:
+            fn = sl.fn
+            if _nal_ok(c, mm, p, end, strict):
+                return True
+            break
+    if p >= end - 64:
+        return True
+    for i, m in enumerate(pat.finditer(mm, p, min(end, p + (64 << 10)))):
+        if i > 4000:
+            break
+        if _chain_ok(c, mm, m.start(), end, strict, fn, False):
+            return True
+    return False
+
+
 def _start_pattern(c: Codec):
     """Quick filter for places where a length field and a plausible NAL header may be."""
     if c.name == "h264":
@@ -459,7 +486,7 @@ def scan_nals(c: Codec, mm, start, end, strict=True, cancelled=None, progress=No
     pend = []                 # headers that belong to the next picture
     pos = gap = start
     last_fn = None
-    ticks = 0
+    ticks = biggest = 0
     while pos < end:
         ticks += 1
         if not ticks & 255:
@@ -490,23 +517,34 @@ def scan_nals(c: Codec, mm, start, end, strict=True, cancelled=None, progress=No
                 pend = []
             else:
                 pend.append(part)
-            if sl and sl.first:
-                last_fn = sl.fn
+            if sl:
+                last_fn = sl.fn if sl.first else last_fn
+                biggest = max(biggest, ln)
             pos += c.nls + ln
             gap = pos
             continue
         # Sound or damage here: find where the next picture starts.
         if pend:                       # headers without a picture
             pend = []
-        q, nxt = pos, None
+        q, nxt, maybe = pos, None, None
         while q < end:
+            if maybe is not None and q > maybe + (1 << 20):
+                break
             relaxed = q - pos > 4 << 20
             stop = min(end, q + (4 << 20))
             for m in pat.finditer(mm, q + 1, stop):
                 k = m.start()
-                if _chain_ok(c, mm, k, end, strict, last_fn, relaxed):
-                    nxt = k
+                if maybe is not None and k > maybe + (1 << 20):
                     break
+                if _chain_ok(c, mm, k, end, strict, last_fn, relaxed):
+                    limit = biggest if len(frames) > 9 else 0
+                    if _leads_on(c, mm, k, end, strict, pat, limit):
+                        # A zero at the end of the sound can look like the start of the length field.
+                        nxt = next((x for x in (k + 3, k + 2, k + 1)
+                                    if _chain_ok(c, mm, x, end, strict, last_fn, relaxed)
+                                    and _leads_on(c, mm, x, end, strict, pat, limit)), k)
+                        break
+                    maybe = k if maybe is None else maybe
             if nxt is not None:
                 break
             q = stop - 1 if stop < end else end
@@ -514,6 +552,7 @@ def scan_nals(c: Codec, mm, start, end, strict=True, cancelled=None, progress=No
                 raise Cancelled
             if progress:
                 progress(q - start, end - start)
+        nxt = maybe if nxt is None else nxt        # nothing better: the last picture before damage
         pos = nxt if nxt is not None else end
     if pos > gap:
         gaps.append((gap, pos - gap, len(frames)))
