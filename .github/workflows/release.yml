@@ -104,6 +104,8 @@ jobs:
       - name: Test it on a formatted drive
         run: sudo -E env PATH="$PATH" python tests/test_mac.py dist/Retriva.app/Contents/MacOS/Retriva
       - name: Repair broken files with the finished app
+        if: matrix.arch == 'arm64'        # Homebrew has to compile FFmpeg on Intel, which takes too long
+        timeout-minutes: 15
         run: |
           which ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg
           python tests/test_packaged.py dist/Retriva.app/Contents/MacOS/Retriva
