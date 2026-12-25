@@ -11,6 +11,7 @@
 - Olympus ORF and Panasonic RW2 photos were listed as supported, but were never found; they are now
 - HDR, 3D and motion photos from phones come back complete, not only their first picture
 - Fix: a PDF without its last line could swallow the files after it
+- Fix: repairing a badly damaged video could hang forever on Windows
 - "Check and repair after recovery" now also checks documents and sound files
 - **The Flatpak updates itself** together with your other Flatpak apps, from a signed repository
 

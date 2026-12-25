@@ -97,7 +97,8 @@ def _out_name(src: str, out_dir: str, ext: str | None = None) -> str:
 def _run_ff(args, cancelled=None) -> bool:
     ff = ffmpeg_path()
     p = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-y", *args],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=_NOWIN)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=_NOWIN)     # an unread pipe fills up and blocks
     while p.poll() is None:
         try:
             p.wait(0.3)
