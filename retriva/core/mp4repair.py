@@ -467,6 +467,32 @@ def _leads_on(c, mm, p, end, strict, pat, biggest):
     return False
 
 
+def _hides_pictures(c, mm, k, end, strict, pat, biggest):
+    """Would a picture at k swallow at least two proper pictures that follow each other? Then
+    k is only sound: quiet AAC often looks like the start of a picture."""
+    r = _nal_ok(c, mm, k, end, strict)
+    stop = k + c.nls + r[1]
+    for i, m in enumerate(pat.finditer(mm, k + 1, min(stop, k + (64 << 10)))):
+        if i > 500:
+            break
+        p, n = m.start(), 0
+        while p < stop and _chain_ok(c, mm, p, end, strict, None, True) and \
+                _leads_on(c, mm, p, end, strict, pat, biggest):
+            n += 1
+            while True:                      # to the end of this picture
+                r = _nal_ok(c, mm, p, end, strict)
+                if not r:
+                    break
+                p += c.nls + r[1]
+                if r[2]:
+                    break
+            if n == 2:
+                return True
+            p = next((x.start() for x in pat.finditer(mm, p, min(end, p + 8192))
+                      if _chain_ok(c, mm, x.start(), end, strict, None, True)), end)
+    return False
+
+
 def _start_pattern(c: Codec):
     """Quick filter for places where a length field and a plausible NAL header may be."""
     if c.name == "h264":
@@ -487,6 +513,8 @@ def scan_nals(c: Codec, mm, start, end, strict=True, cancelled=None, progress=No
     pos = gap = start
     last_fn = None
     ticks = biggest = 0
+    kinds = set()             # picture kinds so far; an unknown one late in a file is suspicious
+    kind = (lambda k: mm[k + c.nls]) if c.name == "h264" else (lambda k: mm[k + c.nls + 1] & 7)
     while pos < end:
         ticks += 1
         if not ticks & 255:
@@ -520,6 +548,7 @@ def scan_nals(c: Codec, mm, start, end, strict=True, cancelled=None, progress=No
             if sl:
                 last_fn = sl.fn if sl.first else last_fn
                 biggest = max(biggest, ln)
+                kinds.add(kind(pos))
             pos += c.nls + ln
             gap = pos
             continue
@@ -538,7 +567,10 @@ def scan_nals(c: Codec, mm, start, end, strict=True, cancelled=None, progress=No
                     break
                 if _chain_ok(c, mm, k, end, strict, last_fn, relaxed):
                     limit = biggest if len(frames) > 9 else 0
-                    if _leads_on(c, mm, k, end, strict, pat, limit):
+                    first = _nal_ok(c, mm, k, end, strict)
+                    odd = len(frames) > 60 and first[2] and not first[2].key and kind(k) not in kinds
+                    if not odd and _leads_on(c, mm, k, end, strict, pat, limit) and \
+                            not _hides_pictures(c, mm, k, end, strict, pat, limit):
                         # A zero at the end of the sound can look like the start of the length field.
                         nxt = next((x for x in (k + 3, k + 2, k + 1)
                                     if _chain_ok(c, mm, x, end, strict, last_fn, relaxed)

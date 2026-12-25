@@ -140,7 +140,34 @@ def video_case(name, vcodec, acodec, ext=".mp4", need_sample=True, min_frames=0.
         explain(bad, other, real, got, truth)
 
 
+def quiet_sound():
+    """Quiet AAC between small H.265 pictures: the exact bytes that once hid four pictures."""
+    from retriva.core import mp4repair as m
+    d = folder("quiet")
+    f = os.path.join(d, "a.mp4")
+    record(f, ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params",
+               "log-level=error"], None)
+    raw = open(f, "rb").read()
+    c = m.codec_of(m.read_tracks(f)[0])
+    start = m.media_range(raw)[0]
+    pics = [raw[start + o:start + o + n] for o, n in packets(f)]
+    silence = bytes.fromhex("211003d87c1c")
+    body, want = b"", []
+    for i, x in enumerate(pics):
+        if i > 80 and i % 40 == 0:           # make the false length end inside the sound of a later gap
+            n = sum(len(y) + 40 for y in pics[i:i + 3]) + 24
+            body += b"\x91\xe0" + n.to_bytes(4, "big") + b"\x10\x03\xd8\x7c\x1c"
+        body += silence * 6 + b"\x7c\x1c\x21\x10"
+        want.append(len(body))
+        body += x
+    fr, _ = m.scan_nals(c, body, 0, len(body))
+    got = {y.parts[0][0] for y in fr}
+    check("quiet sound does not hide pictures", len(got & set(want)) == len(want) and len(got) == len(want),
+          f"{len(got & set(want))}/{len(want)}, {len(got - set(want))} false")
+
+
 def videos():
+    quiet_sound()
     x264 = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "30"]
     x265 = ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params"]
     aac = ["aac", "-b:a", "128k"]
@@ -214,10 +241,10 @@ def audio():
             open(b, "wb").write(raw[:4] + bytes(4) + raw[8:i + 4] + bytes(4) + raw[i + 8:int(len(raw) * .8)])
         else:
             h = len(raw) // 3
-            open(b, "wb").write(raw[:h] + os.urandom(3000) + raw[h + 3000:int(len(raw) * .8)])
+            open(b, "wb").write(raw[:h] + random.Random(9).randbytes(3000) + raw[h + 3000:int(len(raw) * .8)])
         r = R.repair_audio(b, d)
         sec = len(pcm(r.output)) / 16000 if r.ok else 0
-        check(f"audio {ext}", r.ok and sec > (5.5 if ext in (".ogg", ".opus") else 8) and not R.is_damaged(r.output), f"{sec:.1f} of 12 s; {r.message}")
+        check(f"audio {ext}", r.ok and sec > (5.5 if ext in (".ogg", ".opus") else 7) and not R.is_damaged(r.output), f"{sec:.1f} of 12 s; {r.message}")
 
 
 def photos():

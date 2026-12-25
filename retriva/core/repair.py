@@ -118,6 +118,10 @@ def quick_video_repair(src: str, out_dir: str, cancelled=None, progress=None) ->
     if family and not probe(src):            # no index: a recording that was never closed
         r = auto_rebuild(src, out_dir, cancelled, progress)
         return r if r.ok or r.message == "Cancelled" else _mjpeg_rescue(src, out_dir, cancelled) or r
+    f = (probe(src) or {}).get("format", {})
+    if f.get("probe_score", 100) <= 25 and f.get("format_name") in ("h263", "h261", "m4v", "mpegvideo", "mjpeg", "vc1",
+                                                                    "dirac", "cavsvideo"):
+        return RepairResult(False, message="Too little of this video is left to repair it.")   # noise, not video
     cont = ext if ext in (".mp4", ".mov", ".mkv", ".m4v", ".avi", ".ts", ".mts", ".wmv",
                           ".asf", ".flv", ".mpg", ".webm", ".3gp", ".mxf") else ".mp4"
     out = _out_name(src, out_dir, cont)
