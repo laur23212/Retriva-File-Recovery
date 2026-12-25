@@ -80,6 +80,32 @@ def record(dst, vcodec, acodec, rate=48000, layout="stereo", vf="null", dur=12, 
     ff(*v, *a, "-vf", vf, *vcodec, *(["-c:a", *acodec] if acodec else []), *extra, "-shortest", dst)
 
 
+def packets(path):
+    """[(offset inside mdat, size)] of the pictures, from the index of a good file."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pos,size",
+                        "-of", "csv=p=0", path], capture_output=True, text=True).stdout
+    d = open(path, "rb").read()
+    from retriva.core import mp4repair as m
+    start = m.media_range(d)[0]
+    return [(int(x.split(",")[1]) - start, int(x.split(",")[0])) for x in r.split()]
+
+
+def explain(bad, sample, truth, got, want):
+    """Printed when a case fails: which pictures were missed or invented, and where."""
+    from retriva.core import mp4repair as m
+    d = open(bad, "rb").read()
+    c = m.codec_of(next(t for t in m.read_tracks(sample) if t.kind == "vide"))
+    start, end, _ = m.media_range(d)
+    fr, _ = m.scan_nals(c, d, start, end)
+    have = {f.parts[0][0] - start: sum(n for _, n in f.parts) for f in fr}
+    real = {o: n for o, n in truth if o + n <= end - start}
+    print(f"     real {len(real)}, found {len(have)}, first different picture: "
+          f"{next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), None)}")
+    for o in sorted(set(real) ^ set(have) | {o for o in set(real) & set(have) if real[o] != have[o]})[:8]:
+        print("     at", o, "real", real.get(o), "found", have.get(o), d[start + o - 8:start + o + 24].hex(" "))
+    print("     order", [f.poc for f in fr[:40]], [i for i, f in enumerate(fr) if f.key], m.display_order(fr)[:40])
+
+
 def video_case(name, vcodec, acodec, ext=".mp4", need_sample=True, min_frames=0.985, how="sample", sound=True,
                size=0, **k):
     d = folder(name)
@@ -91,6 +117,7 @@ def video_case(name, vcodec, acodec, ext=".mp4", need_sample=True, min_frames=0.
     truth, _ = frames(good)
     beat = loudness_pattern(good) if acodec else None
     unfinished(good, bad, size=size)
+    real = packets(good)
     os.remove(good)
     if how == "none":
         os.remove(other)
@@ -109,6 +136,8 @@ def video_case(name, vcodec, acodec, ext=".mp4", need_sample=True, min_frames=0.
         info += f"; sound {n / 10:.1f}s, {agree:.0%} in step"
         ok = ok and n >= 0.75 * len(beat) and agree > (0.9 if how == "none" else 0.95)
     check(name, ok, info)
+    if not ok and how != "none" and "prores" not in name:
+        explain(bad, other, real, got, truth)
 
 
 def videos():
