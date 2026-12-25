@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 – 2026-12-25
+
+- Fix: video and sound repair, and video previews, did not work in the Linux app on newer systems: FFmpeg could not start
+- Fix: the `.flatpak` file of a release could not be installed (the `Retriva.flatpakref` way was not affected)
+
 ## 0.3.0 – 2026-12-25
 
 - **Recordings that were never closed** (MP4/MOV/M4A; camera off too soon, empty battery) are now repaired **with their sound** and without losing pictures. Before, the sound was lost, and pictures went missing where sound looked like a picture. Pictures with B-frames come back in the right order

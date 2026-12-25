@@ -1,5 +1,7 @@
 Retriva can now repair **recordings that were never closed** (camera switched off too soon, empty battery) **with their sound**, repairs documents and sound files too, and finds **190+ file types**.
 
+**0.3.1** fixes video repair and video previews in the Linux app on newer systems. Everything below is new since 0.2.0.
+
 ## New
 - **Unfinished MP4/MOV recordings:** press *Quick repair*. Keep a good video from the same camera in the same folder, and Retriva uses it as a guide by itself. Some cameras store enough inside the recording to need none
 - **Document & Audio Repair:** Word, Excel, PowerPoint, OpenDocument, EPUB, PDF, ZIP, SQLite, MP3, WAV, FLAC, OGG, M4A and more

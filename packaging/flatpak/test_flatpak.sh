@@ -29,5 +29,6 @@ flatpak run $ID scan "$LOOP" --out "$T/out"
 n=0; for f in "$T"/in/*.jpg; do
   g=$(find "$T/out" -name "$(basename "$f")" | head -1); [ -n "$g" ] && cmp -s "$f" "$g" && n=$((n+1)); done
 echo "recovered with name, byte-identical: $n/40"; test $n -eq 40
+python3 tests/test_packaged.py flatpak run $ID        # FFmpeg inside the Flatpak works
 # the window opens and stays open
 timeout 25 xvfb-run -a flatpak run $ID && r=0 || r=$?; test $r -eq 124 && echo "window OK"
