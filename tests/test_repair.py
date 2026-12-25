@@ -124,7 +124,9 @@ def videos():
     video_case("prores-pcm", ["-c:v", "prores_ks", "-profile:v", "0"], ["pcm_s16le"], ".mov", dur=6)
     video_case("auto-sample-in-folder", x264 + ["-bf", "2"], aac, how="auto")
     video_case("no-sample-h264", x264 + ["-x264opts", "repeat-headers=1"], aac, how="none")
-    video_case("no-sample-hevc", x265 + ["log-level=error:repeat-headers=1:keyint=30"], aac, how="none", rate=44100)
+    # "hev1" files keep the settings inside the recording; in "hvc1" files the standard forbids it
+    hev1 = [x if x != "hvc1" else "hev1" for x in x265]
+    video_case("no-sample-hevc", hev1 + ["log-level=error:repeat-headers=1:keyint=30"], aac, how="none", rate=44100)
     video_case("no-sound", x264, None)
     # Damage in the middle: everything around it must survive.
     d = folder("hole")
