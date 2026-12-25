@@ -324,6 +324,19 @@ def documents():
         dom.parseString(x)
         worst = min(worst, sum(a == b for a, b in zip(re.findall(r"<w:t>(.*?)</w:t>", x), para)))
     check("docx damaged in 60 different places", worst > 200, f"at least {worst} paragraphs each time")
+    with zipfile.ZipFile(f"{d}/a.odt", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), "application/vnd.oasis.opendocument.text")
+        z.writestr("content.xml", doc)
+        z.writestr("META-INF/manifest.xml", "<x/>")
+    raw = open(f"{d}/a.odt", "rb").read()
+    open(f"{d}/b.odt", "wb").write(raw[:raw.find(b"META-INF")])
+    r = R.repair_document(f"{d}/b.odt", d)
+    ok = r.ok
+    if ok:
+        with zipfile.ZipFile(r.output) as z:
+            ok = "content.xml" in z.read("META-INF/manifest.xml").decode() and z.read("content.xml").decode() == doc \
+                and z.namelist()[0] == "mimetype"
+    check("odt without its file list", ok, r.message)
     pg = [f"BT /F1 24 Tf 72 700 Td (Pagina {i}) Tj ET ".encode() * 30 for i in range(1, 13)]
     objs = [b"<</Type/Catalog/Pages 2 0 R>>",
             b"<</Type/Pages/MediaBox[0 0 612 792]/Count 12/Kids[" + b" ".join(b"%d 0 R" % (4 + 2 * i) for i in range(12)) + b"]>>",

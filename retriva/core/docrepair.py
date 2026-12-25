@@ -175,6 +175,8 @@ def repair_zip(src: str, out: str) -> str:
     ext = os.path.splitext(src)[1].lower()
     if ext in (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm"):
         _complete_office(files, ext)
+    elif ext in ODF:
+        _complete_odf(files, ext)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for n in sorted(files, key=lambda n: (n != "mimetype", n != "[Content_Types].xml")):
             z.writestr(zipfile.ZipInfo(n, (2000, 1, 1, 0, 0, 0)), files[n],
@@ -250,6 +252,28 @@ def _complete_office(files: dict, ext: str):
         files["[Content_Types].xml"] = re.sub(
             rb'<Override\s[^>]*?PartName="/([^"]+)"[^>]*?/>',
             lambda m: m.group() if m.group(1).decode("utf-8", "ignore") in files else b"", ct)
+
+
+ODF = {".odt": "text", ".ods": "spreadsheet", ".odp": "presentation", ".odg": "graphics"}
+
+
+def _complete_odf(files: dict, ext: str):
+    """OpenDocument: the file list is stored last, so it is the first thing a cut destroys."""
+    if "content.xml" not in files:
+        raise Failed("The main part of this document is lost; its text cannot be restored.")
+    kind = files.setdefault("mimetype", f"application/vnd.oasis.opendocument.{ODF[ext]}".encode()).decode("ascii", "ignore")
+    types = {"xml": "text/xml", "rdf": "application/rdf+xml", "png": "image/png", "jpg": "image/jpeg",
+             "jpeg": "image/jpeg", "svg": "image/svg+xml"}
+    from xml.sax.saxutils import quoteattr
+    m = re.search(rb'office:version="([\d.]+)"', files["content.xml"][:20000])
+    ver = m.group(1).decode() if m else "1.2"         # LibreOffice refuses a file whose versions differ
+    rows = "".join(f'<manifest:file-entry manifest:full-path={quoteattr(n)} manifest:media-type='
+                   f'"{types.get(n.rsplit(".", 1)[-1].lower(), "")}"/>'
+                   for n in files if n != "mimetype" and not n.startswith("META-INF/"))
+    files["META-INF/manifest.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:'
+        f'manifest:1.0" manifest:version="{ver}"><manifest:file-entry manifest:full-path="/" manifest:version="{ver}" '
+        f'manifest:media-type="{kind}"/>{rows}</manifest:manifest>').encode()
 
 
 def _rels(rows) -> bytes:
