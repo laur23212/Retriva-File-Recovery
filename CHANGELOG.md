@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 – 2026-12-25
 
 - **Recordings that were never closed** (MP4/MOV/M4A; camera off too soon, empty battery) are now repaired **with their sound** and without losing pictures. Before, the sound was lost, and pictures went missing where sound looked like a picture. Pictures with B-frames come back in the right order
 - **No sample needed most of the time**: Retriva uses the settings inside the recording, or finds a good video from the same camera in the same folder by itself

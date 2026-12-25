@@ -14,6 +14,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
+      - name: Repair videos, photos, sound and documents; find every file type
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          choco install ffmpeg -y --no-progress
+          python -u tests/test_repair.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -u tests/test_types.py
       - name: Delete files on a real NTFS disk, then recover them with Retriva
         run: python -u tests/test_windows_e2e.py
       - name: Quick-format real NTFS, FAT32 and exFAT drives, then recover the files
