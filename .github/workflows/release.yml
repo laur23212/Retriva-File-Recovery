@@ -27,6 +27,13 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./packaging/windows/build.ps1
+      - name: Repair broken files with the finished app
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          choco install ffmpeg -y --no-progress
+          python tests/test_packaged.py dist/Retriva/Retriva.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -70,6 +77,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder udisks2 dosfstools mtools ffmpeg xvfb
           ./packaging/flatpak/build_flatpak.sh
+      - name: Repair broken files with the finished app (built on an older system than this one)
+        run: python3 tests/test_packaged.py dist/Retriva/Retriva
       - name: Test it on a formatted drive, as a normal user
         run: ./packaging/flatpak/test_flatpak.sh
       - uses: actions/upload-artifact@v4
@@ -94,6 +103,10 @@ jobs:
         run: ./packaging/macos/build.sh ${{ matrix.arch }}
       - name: Test it on a formatted drive
         run: sudo -E env PATH="$PATH" python tests/test_mac.py dist/Retriva.app/Contents/MacOS/Retriva
+      - name: Repair broken files with the finished app
+        run: |
+          which ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg
+          python tests/test_packaged.py dist/Retriva.app/Contents/MacOS/Retriva
       - uses: actions/upload-artifact@v4
         with:
           name: mac-${{ matrix.arch }}
